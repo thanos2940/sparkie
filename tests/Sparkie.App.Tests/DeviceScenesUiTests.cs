@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Net;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -170,12 +171,17 @@ public sealed class DeviceScenesUiTests
         vm.IsDeviceSceneSourceAll = true;
         UiHarness.Pump();
 
-        // 4. Filter by search query.
+        // 4. Filter by search query (debounced for non-empty text, immediate when cleared).
         vm.DeviceSceneSearchQuery = "sun";
-        UiHarness.Pump();
-        Assert.Equal("Sunrise", Assert.Single(vm.FilteredDeviceScenes).Name);
+        Assert.True(vm.IsDeviceSceneSearchDebounceTimerEnabled);
+        Assert.True(await UiHarness.WaitUntilAsync(() =>
+            !vm.IsDeviceSceneSearchDebounceTimerEnabled &&
+            vm.FilteredDeviceScenes.Count == 1 &&
+            vm.FilteredDeviceScenes[0].Name == "Sunrise", Timeout));
         vm.DeviceSceneSearchQuery = "";
         UiHarness.Pump();
+        Assert.False(vm.IsDeviceSceneSearchDebounceTimerEnabled);
+        Assert.Equal(4, vm.FilteredDeviceScenes.Count);
 
         // 5. Launch "Sunrise" on All lights -> sends POST /router/api/v1/device/control for both Wi-Fi lights.
         var sunrise = vm.FilteredDeviceScenes.Single(s => s.Name == "Sunrise");
@@ -471,6 +477,124 @@ public sealed class DeviceScenesUiTests
         UiHarness.Pump();
         Assert.Equal(0, ui.Main.Devices[0].Model.SyncDelayMs);
         Assert.Equal("Off", ui.Main.Devices[0].SyncDelayText);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task DeviceScenes_SearchIsDebounced_BatchesCollectionChanged_AndCancelsOnImmediateFilters()
+    {
+        await using var ui = UiHarness.Create(CreateWifiAndBleConfig(), secretStore: StoreWithKey());
+        ConfigureMockScenes(ui.Cloud);
+        var vm = await OpenBrowserAsync(ui);
+
+        var events = new List<NotifyCollectionChangedAction>();
+        vm.FilteredDeviceScenes.CollectionChanged += (_, e) => events.Add(e.Action);
+
+        // Rapid keystrokes coalesce into a single debounced Reset instead of per-keystroke N+1 churn.
+        foreach (var prefix in new[] { "s", "su", "sun", "sunr", "sunri", "sunris", "sunrise" })
+        {
+            vm.DeviceSceneSearchQuery = prefix;
+        }
+
+        Assert.True(vm.IsDeviceSceneSearchDebounceTimerEnabled);
+        Assert.Empty(events);
+
+        Assert.True(await UiHarness.WaitUntilAsync(() =>
+            !vm.IsDeviceSceneSearchDebounceTimerEnabled &&
+            vm.FilteredDeviceScenes.Count == 1 &&
+            vm.FilteredDeviceScenes[0].Name == "Sunrise", Timeout));
+        Assert.Equal(NotifyCollectionChangedAction.Reset, Assert.Single(events));
+
+        // Searching again with a query that yields the exact same sequence emits 0 CollectionChanged events.
+        events.Clear();
+        vm.DeviceSceneSearchQuery = "sun";
+        Assert.True(await UiHarness.WaitUntilAsync(() => !vm.IsDeviceSceneSearchDebounceTimerEnabled, Timeout));
+        Assert.Equal("Sunrise", Assert.Single(vm.FilteredDeviceScenes).Name);
+        Assert.Empty(events);
+
+        // Clearing the query applies immediately without waiting for debounce and emits a single Reset.
+        vm.DeviceSceneSearchQuery = "";
+        UiHarness.Pump();
+        Assert.False(vm.IsDeviceSceneSearchDebounceTimerEnabled);
+        Assert.Equal(4, vm.FilteredDeviceScenes.Count);
+        Assert.Equal(NotifyCollectionChangedAction.Reset, Assert.Single(events));
+
+        // Changing source filter cancels a pending search debounce so no stale tick runs later.
+        events.Clear();
+        vm.DeviceSceneSearchQuery = "cyb";
+        Assert.True(vm.IsDeviceSceneSearchDebounceTimerEnabled);
+        vm.IsDeviceSceneSourceDiy = true;
+        UiHarness.Pump();
+        Assert.False(vm.IsDeviceSceneSearchDebounceTimerEnabled);
+        Assert.Equal("Cyberpunk Desk", Assert.Single(vm.FilteredDeviceScenes).Name);
+        Assert.Equal(NotifyCollectionChangedAction.Reset, Assert.Single(events));
+
+        // Changing category chip also cancels a pending search debounce.
+        vm.IsDeviceSceneSourceAll = true;
+        vm.DeviceSceneSearchQuery = "for";
+        Assert.True(vm.IsDeviceSceneSearchDebounceTimerEnabled);
+        var natureChip = vm.DeviceSceneCategories.Single(c => c.Name == "Nature");
+        natureChip.SelectCommand.Execute(null);
+        UiHarness.Pump();
+        Assert.False(vm.IsDeviceSceneSearchDebounceTimerEnabled);
+        Assert.Equal("Forest", Assert.Single(vm.FilteredDeviceScenes).Name);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task DeviceScenes_HiddenPageSkipsStatusTickWork_AndRefreshesOnReactivation()
+    {
+        await using var ui = UiHarness.Create(CreateWifiAndBleConfig(), secretStore: StoreWithKey());
+        ConfigureMockScenes(ui.Cloud);
+        var vm = await OpenBrowserAsync(ui);
+
+        var sunrise = vm.FilteredDeviceScenes.Single(s => s.Name == "Sunrise");
+        var rainbow = vm.FilteredDeviceScenes.Single(s => s.Name == "Rainbow");
+        await vm.SelectDeviceSceneAsync(sunrise);
+        UiHarness.Pump();
+        Assert.True(sunrise.IsSelected);
+        Assert.False(rainbow.IsSelected);
+
+        // Hide the Ambient page by navigating to Sync.
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+
+        var deviceScenePropNames = new HashSet<string>(StringComparer.Ordinal)
+        {
+            nameof(AmbientPageViewModel.HasGoveeApiKey),
+            nameof(AmbientPageViewModel.ShowDeviceSceneApiKeySetup),
+            nameof(AmbientPageViewModel.ShowDeviceSceneBrowser),
+            nameof(AmbientPageViewModel.DeviceSceneApiKeyButtonText),
+            nameof(AmbientPageViewModel.CanRefreshDeviceScenes),
+            nameof(AmbientPageViewModel.ShowDeviceSceneEmptyState),
+            nameof(AmbientPageViewModel.DeviceSceneEmptyStateText),
+            nameof(AmbientPageViewModel.UnsupportedDeviceSceneTargetsText),
+        };
+        var notifiedWhileHidden = new List<string>();
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not null && deviceScenePropNames.Contains(e.PropertyName))
+            {
+                notifiedWhileHidden.Add(e.PropertyName);
+            }
+        };
+
+        // Mutate the active scene selection while the Ambient page is hidden and fire a status tick.
+        ui.Host.Config.Lighting.DeviceScene = DeviceSceneSelection.FromScene(rainbow.Model);
+        vm.NotifyState();
+        UiHarness.Pump();
+
+        Assert.Empty(notifiedWhileHidden);
+        Assert.True(sunrise.IsSelected);
+        Assert.False(rainbow.IsSelected);
+
+        // Returning to the Ambient page triggers SetActive(true) and refreshes Device scenes state immediately.
+        ui.ShowPage(AppPage.Ambient);
+        UiHarness.Pump();
+
+        Assert.NotEmpty(notifiedWhileHidden);
+        Assert.False(sunrise.IsSelected);
+        Assert.True(rainbow.IsSelected);
         Assert.Empty(ui.BindingErrors);
     }
 

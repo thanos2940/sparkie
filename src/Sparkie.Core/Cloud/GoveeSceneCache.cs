@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 using System.Text.Json;
 using Sparkie.Core.Config;
 
@@ -67,6 +68,98 @@ public sealed class GoveeSceneCache
 
         catalog = null;
         return false;
+    }
+
+    public bool TryFindScene(
+        string sku,
+        string deviceId,
+        string sceneKey,
+        string matchKey,
+        [NotNullWhen(true)] out GoveeDeviceScene? scene)
+    {
+        if (string.IsNullOrEmpty(matchKey))
+        {
+            scene = null;
+            return false;
+        }
+
+        var key = MakeDeviceKey(sku, deviceId);
+        lock (_gate)
+        {
+            if (_entries.TryGetValue(key, out var found))
+            {
+                GoveeDeviceScene? matchKeyFallback = null;
+                foreach (var candidate in found.Scenes)
+                {
+                    if (!MatchesMatchKey(candidate, matchKey))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(candidate.Key, sceneKey, StringComparison.Ordinal))
+                    {
+                        scene = candidate.Clone();
+                        return true;
+                    }
+
+                    matchKeyFallback ??= candidate;
+                }
+
+                if (matchKeyFallback is not null)
+                {
+                    scene = matchKeyFallback.Clone();
+                    return true;
+                }
+            }
+        }
+
+        scene = null;
+        return false;
+    }
+
+    private static bool MatchesMatchKey(GoveeDeviceScene candidate, string matchKey)
+    {
+        var prefix = candidate.Kind switch
+        {
+            GoveeDeviceSceneKind.BuiltIn => "BuiltIn:",
+            GoveeDeviceSceneKind.Diy => "Diy:",
+            _ => null,
+        };
+        if (prefix is not null)
+        {
+            if (!matchKey.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var trimmedName = (candidate.Name ?? string.Empty).AsSpan().Trim();
+            var expectedName = matchKey.AsSpan(prefix.Length);
+            if (Ascii.IsValid(trimmedName) && Ascii.IsValid(expectedName))
+            {
+                if (trimmedName.Length != expectedName.Length)
+                {
+                    return false;
+                }
+
+                for (var i = 0; i < trimmedName.Length; i++)
+                {
+                    var c = trimmedName[i];
+                    if ((uint)(c - 'a') <= ('z' - 'a'))
+                    {
+                        c = (char)(c - 32);
+                    }
+
+                    if (c != expectedName[i])
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+        }
+
+        return string.Equals(candidate.MatchKey, matchKey, StringComparison.Ordinal);
     }
 
     public void Set(string sku, string deviceId, IReadOnlyList<GoveeDeviceScene> scenes, DateTimeOffset? fetchedUtc = null)

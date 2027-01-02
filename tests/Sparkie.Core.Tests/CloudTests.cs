@@ -654,6 +654,76 @@ public class GoveeDeviceSceneCloudTests
     }
 
     [Fact]
+    public void GoveeSceneCache_TryFindScene_SupportsExactKeyFallbackAndCloneIsolation()
+    {
+        var cache = new GoveeSceneCache();
+        var firstSunrise = new GoveeDeviceScene
+        {
+            Id = 3853,
+            ParamId = 4280,
+            Name = "Sunrise",
+            Kind = GoveeDeviceSceneKind.BuiltIn,
+            Category = "Nature",
+        };
+        var alternateSunrise = new GoveeDeviceScene
+        {
+            Id = 3853,
+            ParamId = 9999,
+            Name = "  sunrise ",
+            Kind = GoveeDeviceSceneKind.BuiltIn,
+            Category = "Nature",
+        };
+        var diyGlow = new GoveeDeviceScene
+        {
+            Id = 900100,
+            Name = "Cyberpunk Desk",
+            Kind = GoveeDeviceSceneKind.Diy,
+            Category = "Life",
+        };
+        var unicodeScene = new GoveeDeviceScene
+        {
+            Id = 4040,
+            ParamId = 5050,
+            Name = "Café Warmth",
+            Kind = GoveeDeviceSceneKind.BuiltIn,
+            Category = "Mood",
+        };
+
+        cache.Set(Sku, DeviceId, [firstSunrise, alternateSunrise, diyGlow, unicodeScene]);
+
+        // Exact Key + MatchKey prefers the exact entry even when an earlier entry shares MatchKey.
+        Assert.True(cache.TryFindScene(Sku, DeviceId, alternateSunrise.Key, alternateSunrise.MatchKey, out var exact));
+        Assert.Equal(9999, exact.ParamId);
+        Assert.Equal(alternateSunrise.Key, exact.Key);
+
+        // Mutating the returned clone does not affect the cached entry.
+        exact.ParamId = 12345;
+        exact.Name = "Mutated";
+        Assert.True(cache.TryFindScene(Sku, DeviceId, alternateSunrise.Key, alternateSunrise.MatchKey, out var exactAgain));
+        Assert.Equal(9999, exactAgain.ParamId);
+        Assert.Equal("  sunrise ", exactAgain.Name);
+
+        // Different Key with matching MatchKey falls back to the first matching entry.
+        Assert.True(cache.TryFindScene(Sku, DeviceId, "builtin:7777:8888", firstSunrise.MatchKey, out var fallback));
+        Assert.Equal(4280, fallback.ParamId);
+        Assert.Equal(firstSunrise.Key, fallback.Key);
+
+        // DIY and non-ASCII scene names match cleanly.
+        Assert.True(cache.TryFindScene(Sku, DeviceId, diyGlow.Key, diyGlow.MatchKey, out var foundDiy));
+        Assert.Equal(900100, foundDiy.Id);
+        Assert.True(cache.TryFindScene(Sku, DeviceId, "builtin:1:2", unicodeScene.MatchKey, out var foundUnicode));
+        Assert.Equal(4040, foundUnicode.Id);
+
+        // Missing device, unknown MatchKey, or empty MatchKey return false.
+        Assert.False(cache.TryFindScene("H9999", DeviceId, firstSunrise.Key, firstSunrise.MatchKey, out var missingDevice));
+        Assert.Null(missingDevice);
+        Assert.False(cache.TryFindScene(Sku, DeviceId, firstSunrise.Key, "BuiltIn:NONEXISTENT", out var missingScene));
+        Assert.Null(missingScene);
+        Assert.False(cache.TryFindScene(Sku, DeviceId, firstSunrise.Key, string.Empty, out var emptyMatch));
+        Assert.Null(emptyMatch);
+    }
+
+    [Fact]
     public void UserFileSecretStore_ProtectsKeyOutsideConfigJson()
     {
         var dir = Path.Combine(Path.GetTempPath(), "sparkie-secret-test-" + Guid.NewGuid().ToString("N"));
