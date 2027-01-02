@@ -166,6 +166,66 @@ public sealed class SyncDelayTests
     }
 
     [Fact]
+    public async Task ScreenSync_BlockingCapture_DeliversDelayedFramesOnTime()
+    {
+        var clock = new SimulatedClock();
+        var instant = Device("instant", 0);
+        var delayed = Device("delayed", 135);
+        var outputs = Outputs(clock, instant, delayed);
+        var capture = new BlockingCapture(clock, [Ms(0), Ms(250), Ms(500), Ms(750), Ms(1000)]);
+        var config = ScreenConfig(instant, delayed);
+        config.Capture.TargetFps = 10; // 100 ms interval: delayed due times fall inside blocking capture waits.
+        await using var engine = Engine(clock, new FakeScreenCaptureProvider(_ => capture), outputs);
+
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => outputs["delayed"].Count >= 5, TimeoutMs));
+        await engine.StopAsync();
+
+        var direct = outputs["instant"].Frames;
+        var late = outputs["delayed"].Frames;
+        Assert.Equal(5, direct.Count);
+        Assert.Equal(5, late.Count);
+        for (var i = 0; i < late.Count; i++)
+        {
+            Assert.Equal(direct[i].Colors, late[i].Colors);
+            var lag = (late[i].At - direct[i].At).TotalMilliseconds;
+            Assert.InRange(lag, 135, 137);
+        }
+    }
+
+    [Fact]
+    public async Task StaticFrameOverride_MatchingLastQueuedColour_FlushesImmediatelyClearsDelayLineAndSuppressesRepeats()
+    {
+        var clock = new SimulatedClock();
+        var instant = Device("instant", 0);
+        var delayed = Device("delayed", 500); // BLE: MaxUnchangedRepeats == 0
+        var outputs = Outputs(clock, instant, delayed);
+        SyncEngine? engine = null;
+        var overrideAt = TimeSpan.Zero;
+        Rgb overrideColor = default;
+
+        var capture = new SteppingCapture(sequence =>
+        {
+            if (sequence == 6)
+            {
+                overrideAt = clock.Now();
+                overrideColor = outputs["instant"].Last.Colors[0];
+                engine!.SetStaticFrame("delayed", [overrideColor]);
+            }
+        });
+        engine = Engine(clock, new FakeScreenCaptureProvider(_ => capture), outputs);
+        await using var running = engine;
+
+        engine.Start(ScreenConfig(instant, delayed));
+        Assert.True(SpinWait.SpinUntil(() => engine.LoopIterationCount > 100, TimeoutMs));
+        await engine.StopAsync();
+
+        var delivered = Assert.Single(outputs["delayed"].Frames);
+        Assert.Equal(overrideColor, delivered.Colors[0]);
+        Assert.InRange((delivered.At - overrideAt).TotalMilliseconds, 0, 2);
+    }
+
+    [Fact]
     public async Task PickedSegments_SkipTheDelay_AndDropColoursStillWaiting()
     {
         var clock = new SimulatedClock();
@@ -327,6 +387,54 @@ public sealed class SyncDelayTests
             }
 
             return new ScreenFrame(16, 9, bgra, sequence);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>Simulates a blocking capture backend (DXGI/WGC) that sleeps up to <c>timeoutMs</c> when no new frame arrives.</summary>
+    private sealed class BlockingCapture(SimulatedClock clock, TimeSpan[] frameTimes) : IScreenCapture
+    {
+        private int _nextIndex;
+
+        public string Description => "blocking";
+
+        public ScreenFrame? CaptureFrame(int timeoutMs)
+        {
+            var budget = TimeSpan.FromMilliseconds(Math.Max(0, timeoutMs));
+            var now = clock.Now();
+            if (_nextIndex < frameTimes.Length)
+            {
+                var nextAt = frameTimes[_nextIndex];
+                if (nextAt <= now + budget)
+                {
+                    if (nextAt > now)
+                    {
+                        clock.Move(nextAt - now);
+                    }
+
+                    var sequence = ++_nextIndex;
+                    var bgra = new byte[16 * 9 * 4];
+                    for (var i = 0; i < bgra.Length; i += 4)
+                    {
+                        bgra[i] = (byte)(40 + (sequence * 37 % 200));
+                        bgra[i + 1] = 90;
+                        bgra[i + 2] = (byte)(40 + (sequence * 61 % 200));
+                        bgra[i + 3] = 255;
+                    }
+
+                    return new ScreenFrame(16, 9, bgra, sequence);
+                }
+            }
+
+            if (budget > TimeSpan.Zero)
+            {
+                clock.Move(budget);
+            }
+
+            return null;
         }
 
         public void Dispose()
