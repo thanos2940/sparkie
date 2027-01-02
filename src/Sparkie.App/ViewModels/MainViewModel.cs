@@ -85,7 +85,8 @@ public sealed record ClearedOverridesSnapshot(
     LightingMode? PreviousSharedMode,
     LightingSettings? PreviousSharedLighting = null,
     bool? WasRunning = null,
-    string? ActionSummary = null);
+    string? ActionSummary = null,
+    IReadOnlyList<string>? CreatedPreservationOverrideDeviceIds = null);
 
 /// <summary>Owns the editable config, starts and stops sync, and fans engine snapshots out to the pages.</summary>
 public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyncDisposable
@@ -690,6 +691,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return any;
     }
 
+    private bool ClearCompatibleDeviceSceneOverrides(bool notify = true)
+    {
+        var any = false;
+        foreach (var device in Devices)
+        {
+            if (device.CanPlayDeviceScenes && device.ClearLightingOverride(notify: false))
+            {
+                any = true;
+            }
+        }
+
+        if (any && notify)
+        {
+            ConfigChanged();
+            if (IsSyncing)
+            {
+                Host.Engine.UpdateConfig(BuildEngineConfigSnapshot());
+            }
+
+            RefreshLightingStatus();
+        }
+
+        return any;
+    }
+
     /// <summary>Monotonically incremented whenever a new undo snapshot is recorded, so auto-dismiss timers restart.</summary>
     public int OverrideUndoVersion => _overrideUndoVersion;
 
@@ -877,6 +903,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         var restoredAny = false;
+        if (snapshot.CreatedPreservationOverrideDeviceIds is { Count: > 0 } createdIds)
+        {
+            foreach (var deviceId in createdIds)
+            {
+                var device = Devices.FirstOrDefault(d => string.Equals(d.Id, deviceId, StringComparison.Ordinal));
+                if (device is not null && device.ClearLightingOverride(notify: false))
+                {
+                    restoredAny = true;
+                }
+            }
+        }
+
         foreach (var entry in snapshot.Overrides)
         {
             var device = Devices.FirstOrDefault(d => string.Equals(d.Id, entry.DeviceId, StringComparison.Ordinal));
@@ -1263,8 +1301,27 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             return Task.CompletedTask;
         }
 
-        var cleared = clearOverrides && ClearAllLightingOverrides(notify: false);
-        var modeChanged = cleared || Host.Config.Lighting.Mode != mode;
+        var preserved = false;
+        if (mode == LightingMode.DeviceScene)
+        {
+            var shared = Host.Config.Lighting;
+            if (shared.Mode != LightingMode.DeviceScene)
+            {
+                foreach (var device in Devices)
+                {
+                    if (!device.CanPlayDeviceScenes && !device.HasLightingOverride)
+                    {
+                        device.SetLightingOverride(shared, notify: false);
+                        preserved = true;
+                    }
+                }
+            }
+        }
+
+        var cleared = clearOverrides && (mode == LightingMode.DeviceScene
+            ? ClearCompatibleDeviceSceneOverrides(notify: false)
+            : ClearAllLightingOverrides(notify: false));
+        var modeChanged = preserved || cleared || Host.Config.Lighting.Mode != mode;
         if (!modeChanged && !startIfStopped)
         {
             return Task.CompletedTask;
@@ -4294,7 +4351,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 var reason = !device.Enabled ? "Turned off in Sparkie"
                     : string.IsNullOrWhiteSpace(device.Address) ? "Needs an address"
                     : device.IsSessionPoweredOff ? null
-                    : device.EffectiveLightingMode == LightingMode.DeviceScene ? DescribeDeviceSceneStatus(device)
+                    : device.EffectiveLightingMode == LightingMode.DeviceScene && device.CanPlayDeviceScenes ? DescribeDeviceSceneStatus(device)
                     : null;
                 if (reason is not null && (device.StatusText != reason || device.State is not null || device.VisualColors.Count > 0))
                 {
@@ -4599,7 +4656,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         var active = Devices.Where(d => d.Enabled && !d.IsSessionPoweredOff && !string.IsNullOrWhiteSpace(d.Address)).ToList();
 
         // A light playing its own firmware scene has no connection to Sparkie to wait for.
-        var running = active.Count(d => d.State == OutputState.Running || d.EffectiveLightingMode == LightingMode.DeviceScene);
+        var running = active.Count(d => d.State == OutputState.Running || (d.EffectiveLightingMode == LightingMode.DeviceScene && d.CanPlayDeviceScenes));
         var summary = CountEffectiveModes();
         var syncCount = summary.ScreenSyncCount;
         var ambientCount = summary.AmbientCount;

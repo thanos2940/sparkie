@@ -1327,7 +1327,8 @@ public sealed partial class AmbientPageViewModel : ObservableObject
     private ClearedOverridesSnapshot? CaptureOverridesSnapshot(
         IEnumerable<DeviceViewModel> devices,
         LightingMode? previousSharedMode,
-        string? actionSummary = null)
+        string? actionSummary = null,
+        IReadOnlyList<string>? createdPreservationOverrideDeviceIds = null)
     {
         var entries = new List<ClearedOverrideEntry>();
         foreach (var device in devices)
@@ -1339,7 +1340,13 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         }
 
         return entries.Count > 0
-            ? new ClearedOverridesSnapshot(entries, previousSharedMode, _main.Host.Config.Lighting.Clone(), _main.IsSyncing, actionSummary)
+            ? new ClearedOverridesSnapshot(
+                entries,
+                previousSharedMode,
+                _main.Host.Config.Lighting.Clone(),
+                _main.IsSyncing,
+                actionSummary,
+                createdPreservationOverrideDeviceIds)
             : null;
     }
 
@@ -1366,15 +1373,29 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     private async Task ConfirmAmbientAllCoreAsync()
     {
+        if (_activeAmbientTab == LightingMode.DeviceScene && !_main.Devices.Any(d => d.CanPlayDeviceScenes))
+        {
+            SetDeviceSceneError(BuildNoCompatibleDeviceSceneError(_main.Devices));
+            return;
+        }
+
         if (!TryGetActivationScene(out _))
         {
             return;
         }
 
         var previousMode = _main.Host.Config.Lighting.Mode;
-        var snapshot = _main.CaptureOverridesSnapshot(
+        var devicesToClear = _activeAmbientTab == LightingMode.DeviceScene
+            ? _main.Devices.Where(d => d.CanPlayDeviceScenes)
+            : _main.Devices;
+        var createdPreservationIds = _activeAmbientTab == LightingMode.DeviceScene && previousMode != LightingMode.DeviceScene
+            ? _main.Devices.Where(d => !d.CanPlayDeviceScenes && !d.HasLightingOverride).Select(d => d.Id).ToList()
+            : null;
+        var snapshot = CaptureOverridesSnapshot(
+            devicesToClear,
             previousSharedMode: previousMode != _activeAmbientTab ? previousMode : null,
-            actionSummary: "All lights switched to ambient.");
+            actionSummary: "All lights switched to ambient.",
+            createdPreservationOverrideDeviceIds: createdPreservationIds);
         await _main.SetLightingModeAsync(_activeAmbientTab, startIfStopped: true, clearOverrides: true);
         if (snapshot is not null)
         {
@@ -1407,6 +1428,12 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 _main.Host.Engine.UpdateConfig(_main.BuildEngineConfigSnapshot());
                 _main.RefreshLightingStatus();
                 SyncControlsFromTarget();
+                return;
+            }
+
+            if (_activeAmbientTab == LightingMode.DeviceScene && !targetDevice.CanPlayDeviceScenes)
+            {
+                SetDeviceSceneError(BuildNoCompatibleDeviceSceneError([targetDevice]));
                 return;
             }
 
@@ -1460,6 +1487,34 @@ public sealed partial class AmbientPageViewModel : ObservableObject
                 return;
             }
 
+            if (_activeAmbientTab == LightingMode.DeviceScene)
+            {
+                var roomDevices = GetSelectedRoomDevices();
+                var compatibleRoomDevices = roomDevices.Where(d => d.CanPlayDeviceScenes).ToList();
+                if (compatibleRoomDevices.Count == 0)
+                {
+                    SetDeviceSceneError(BuildNoCompatibleDeviceSceneError(roomDevices));
+                    return;
+                }
+
+                if (!TryGetActivationScene(out var roomDeviceScene))
+                {
+                    return;
+                }
+
+                ClearOverrideUndoSnapshot();
+                foreach (var roomDevice in compatibleRoomDevices)
+                {
+                    var editable = roomDevice.Model.LightingOverride ??= _main.Host.Config.Lighting.Clone();
+                    editable.Mode = LightingMode.DeviceScene;
+                    editable.DeviceScene = roomDeviceScene?.Clone() ?? editable.DeviceScene;
+                }
+
+                NotifyAffectedDevices(compatibleRoomDevices);
+                await EnsureAmbientRunningAsync();
+                return;
+            }
+
             if (!TryGetActivationScene(out var deviceScene))
             {
                 return;
@@ -1481,6 +1536,12 @@ public sealed partial class AmbientPageViewModel : ObservableObject
         {
             await _main.StopSyncAsync();
             NotifyState();
+            return;
+        }
+
+        if (_activeAmbientTab == LightingMode.DeviceScene && !_main.Devices.Any(d => d.CanPlayDeviceScenes))
+        {
+            SetDeviceSceneError(BuildNoCompatibleDeviceSceneError(_main.Devices));
             return;
         }
 

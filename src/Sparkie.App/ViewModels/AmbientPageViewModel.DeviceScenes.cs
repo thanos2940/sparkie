@@ -876,6 +876,14 @@ public sealed partial class AmbientPageViewModel
         }
 
         scene = TargetLighting.DeviceScene;
+        if (scene is not { HasSelection: true } && _selectedTarget.IsRoom)
+        {
+            scene = GetSelectedRoomDevices()
+                .Where(d => d.CanPlayDeviceScenes)
+                .Select(d => d.EffectiveLighting.DeviceScene)
+                .FirstOrDefault(s => s is { HasSelection: true });
+        }
+
         if (scene is { HasSelection: true })
         {
             return true;
@@ -884,6 +892,26 @@ public sealed partial class AmbientPageViewModel
         scene = null;
         SetDeviceSceneError("Pick a scene below to start it.");
         return false;
+    }
+
+    private static string BuildNoCompatibleDeviceSceneError(IEnumerable<DeviceViewModel> candidates)
+    {
+        var unsupported = new List<string>();
+        foreach (var device in candidates)
+        {
+            if (device.Model.Transport == TransportKind.Ble)
+            {
+                unsupported.Add($"{device.Title} (Bluetooth)");
+            }
+            else if (!device.CanPlayDeviceScenes)
+            {
+                unsupported.Add($"{device.Title} (model or device ID unknown)");
+            }
+        }
+
+        return unsupported.Count > 0
+            ? $"Device scenes can't be used here: {string.Join(", ", unsupported)}."
+            : "No Wi-Fi lights can play device scenes here.";
     }
 
     /// <summary>Lets Sparkie start the light's scene again, e.g. after the light was powered off.</summary>
@@ -1080,12 +1108,13 @@ public sealed partial class AmbientPageViewModel
         var shared = _main.Host.Config.Lighting;
         if (_selectedTarget.IsAllLights)
         {
-            // Lights that can't play the scene keep showing what they showed.
-            foreach (var device in GetActiveAllLightsDevices())
+            // Lights that can't play the scene keep showing what they showed (including disabled or powered-off ones).
+            foreach (var device in _main.Devices)
             {
                 if (!device.CanPlayDeviceScenes && !device.HasLightingOverride && shared.Mode != LightingMode.DeviceScene)
                 {
                     device.Model.LightingOverride = shared.Clone();
+                    device.NotifyLightingModeChanged();
                 }
             }
 
@@ -1100,6 +1129,7 @@ public sealed partial class AmbientPageViewModel
                 var lighting = device.Model.LightingOverride ??= shared.Clone();
                 lighting.Mode = LightingMode.DeviceScene;
                 lighting.DeviceScene = selection.Clone();
+                device.NotifyLightingModeChanged();
             }
         }
 
