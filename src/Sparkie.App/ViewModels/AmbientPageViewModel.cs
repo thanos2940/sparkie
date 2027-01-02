@@ -1889,6 +1889,7 @@ public sealed partial class AmbientPageViewModel : ObservableObject
 
     public void ReloadFromConfig()
     {
+        _startedDeviceScenes.Clear();
         InvalidateHardwareRampStopsCache();
         _selectedTarget = _allLightsTarget;
         IsAmbientAllConfirmationOpen = false;

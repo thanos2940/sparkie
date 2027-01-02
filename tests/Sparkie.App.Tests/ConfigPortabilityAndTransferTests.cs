@@ -6,11 +6,13 @@ using Avalonia.VisualTree;
 using Sparkie.App.ViewModels;
 using Sparkie.App.Views;
 using Sparkie.Core.Capture;
+using Sparkie.Core.Cloud;
 using Sparkie.Core.Color;
 using Sparkie.Core.Config;
 using Sparkie.Core.Devices;
 using Sparkie.Core.Layout;
 using Sparkie.Core.Lighting;
+using Sparkie.Core.Tests.Fakes;
 using Xunit;
 
 namespace Sparkie.App.Tests;
@@ -1152,6 +1154,267 @@ public class ConfigPortabilityAndTransferTests
 
         Assert.False(ui.Main.SettingsPage.HasConfigTransferError);
         Assert.False(errorBanner.IsVisible);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_ImportAndRestore_DeviceSceneConfigDuringActiveSync_RestartsDeviceScenes()
+    {
+        var initial = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.DeviceScene,
+                DeviceScene = new DeviceSceneSelection { SceneId = 3853, ParamId = 4280, Name = "Sunrise" },
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "desk-bars",
+                    Name = "Desk Bars",
+                    Sku = "H6056",
+                    LanDeviceId = "AA:BB:CC:DD:EE:FF:00:11",
+                    Address = "LAN",
+                    Transport = TransportKind.Lan,
+                    Enabled = true,
+                    SegmentCount = 6,
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(initial);
+        ui.Host.SaveGoveeApiKey("govee-test-key-xyz");
+        ui.Cloud.RespondRequest = (_, uri, _) => uri == GoveeCloudClient.DeviceControlUri
+            ? (HttpStatusCode.OK, FakeGoveeCloud.ControlSuccessJson())
+            : (HttpStatusCode.NotFound, "");
+
+        int ControlRequests() => ui.Cloud.DetailedRequests.Count(r => r.Uri == GoveeCloudClient.DeviceControlUri);
+
+        await ui.Main.StartSyncAsync();
+        Assert.True(ui.Main.IsSyncing);
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => ControlRequests() == 1 && !ui.Main.AmbientPage.IsLaunchingDeviceScene, AsyncTimeout),
+            "Expected initial DeviceScene light to launch when sync starts.");
+
+        // Import a config with the same device ID and a new DeviceScene while sync is active.
+        var importPath = Path.Combine(ui.Directory, "device-scene-import.json");
+        var imported = new AppConfig
+        {
+            Lighting = new LightingSettings
+            {
+                Mode = LightingMode.DeviceScene,
+                DeviceScene = new DeviceSceneSelection { SceneId = 4001, ParamId = 4300, Name = "Rainbow" },
+            },
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "desk-bars",
+                    Name = "Desk Bars",
+                    Sku = "H6056",
+                    LanDeviceId = "AA:BB:CC:DD:EE:FF:00:11",
+                    Address = "LAN",
+                    Transport = TransportKind.Lan,
+                    Enabled = true,
+                    SegmentCount = 6,
+                },
+            ],
+        };
+        ConfigStore.Save(imported, importPath);
+
+        ui.ShowPage(AppPage.Settings);
+        ui.Main.SettingsPage.PickImportPathAsync = () => Task.FromResult<string?>(importPath);
+        await ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => ControlRequests() == 2 && !ui.Main.AmbientPage.IsLaunchingDeviceScene, AsyncTimeout),
+            "Expected importing a DeviceScene config during active sync to launch the imported scene.");
+        Assert.Contains("4001", ui.Cloud.DetailedRequests.Last(r => r.Uri == GoveeCloudClient.DeviceControlUri).Body ?? string.Empty, StringComparison.Ordinal);
+
+        // Restore previous settings while sync is active and verify the backup's DeviceScene relaunches too.
+        await ui.Main.SettingsPage.RestoreBackupSettingsCommand.ExecuteAsync(null);
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(
+            await UiHarness.WaitUntilAsync(() => ControlRequests() == 3 && !ui.Main.AmbientPage.IsLaunchingDeviceScene, AsyncTimeout),
+            "Expected restoring a DeviceScene backup during active sync to relaunch the restored scene.");
+        Assert.Contains("3853", ui.Cloud.DetailedRequests.Last(r => r.Uri == GoveeCloudClient.DeviceControlUri).Body ?? string.Empty, StringComparison.Ordinal);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task ReloadFromHostConfigAsync_ClearsActivePowerOffFailedWarning()
+    {
+        var initial = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "corner-lamp",
+                    Name = "Corner Lamp",
+                    Sku = "H6076",
+                    Transport = TransportKind.Ble,
+                    Address = "A4:C1:38:00:00:99",
+                    Enabled = true,
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(initial);
+        ui.Main.PowerOffTimeout = TimeSpan.FromMilliseconds(120);
+        ui.Bluetooth.OnConnectAsync = (_, ct) => Task.Delay(Timeout.Infinite, ct);
+
+        await ui.Main.PowerOffAllLightsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.HasNotice);
+        Assert.Contains("Corner Lamp", ui.Main.Notice ?? string.Empty, StringComparison.Ordinal);
+        Assert.True(ui.Main.Devices[0].HasProblem);
+
+        // Reloading config (even with the same device ID) must clear stale power-off failure warnings.
+        await ui.Main.ReloadFromHostConfigAsync();
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.HasNotice);
+        Assert.Null(ui.Main.Notice);
+        Assert.False(ui.Main.Devices[0].HasProblem);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_ImportAndRestore_AreBlockedAndButtonsDisabledWhileBusyOrPoweringOff()
+    {
+        var initial = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "ble-light",
+                    Name = "Bedside Lamp",
+                    Sku = "H6008",
+                    Transport = TransportKind.Ble,
+                    Address = "A4:C1:38:00:00:55",
+                    Enabled = true,
+                },
+            ],
+        };
+
+        await using var ui = UiHarness.Create(initial);
+        ui.ShowPage(AppPage.Settings);
+
+        var imported = new AppConfig
+        {
+            Devices =
+            [
+                new DeviceConfig
+                {
+                    Id = "imported-light",
+                    Name = "Imported Light",
+                    Sku = "H6199",
+                    Transport = TransportKind.Lan,
+                    Address = "LAN",
+                    Enabled = true,
+                },
+            ],
+        };
+        var importPath = Path.Combine(ui.Directory, "blocked-import.json");
+        ConfigStore.Save(imported, importPath);
+        ConfigStore.Save(initial, ui.ConfigPath + ".bak");
+        ui.Main.SettingsPage.ReloadFromConfig();
+        Assert.True(await UiHarness.WaitUntilAsync(() => ui.Main.SettingsPage.CanRestoreBackup, AsyncTimeout));
+
+        // Stage a pending import before starting a power-off operation.
+        ui.Main.SettingsPage.PickImportPathAsync = () => Task.FromResult<string?>(importPath);
+        await ui.Main.SettingsPage.ImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.SettingsPage.HasPendingImport);
+
+        var page = Assert.Single(ui.Window.GetVisualDescendants().OfType<SettingsPage>());
+        var importButton = page.FindControl<Button>("ImportSettingsButton")!;
+        var restoreButton = page.FindControl<Button>("RestoreBackupButton")!;
+        var confirmButton = page.FindControl<Button>("ConfirmImportButton")!;
+
+        Assert.True(ui.Main.SettingsPage.CanTransferConfig);
+        Assert.True(importButton.IsEnabled);
+        Assert.True(restoreButton.IsEnabled);
+        Assert.True(confirmButton.IsEnabled);
+
+        // Hold an in-flight per-light power-off open (IsPoweringOffAny == true, IsBusy == false).
+        var powerOffGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ui.Bluetooth.OnConnectAsync = async (_, ct) =>
+        {
+            using var reg = ct.Register(() => powerOffGate.TrySetCanceled(ct));
+            await powerOffGate.Task;
+        };
+
+        var powerOffLightTask = ui.Main.PowerOffLightAsync(ui.Main.Devices[0], TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsPoweringOffAny);
+        Assert.False(ui.Main.IsBusy);
+        Assert.False(ui.Main.SettingsPage.CanTransferConfig);
+        Assert.False(ui.Main.SettingsPage.ImportSettingsCommand.CanExecute(null));
+        Assert.False(ui.Main.SettingsPage.ConfirmImportSettingsCommand.CanExecute(null));
+        Assert.False(ui.Main.SettingsPage.RestoreBackupSettingsCommand.CanExecute(null));
+        Assert.False(importButton.IsEnabled);
+        Assert.False(restoreButton.IsEnabled);
+        Assert.False(confirmButton.IsEnabled);
+
+        // Direct command invocation while powering off must keep the pending import banner intact and leave Host.Config untouched.
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.SettingsPage.HasPendingImport);
+        Assert.Equal("ble-light", Assert.Single(ui.Host.Config.Devices).Id);
+        Assert.Equal("ble-light", Assert.Single(ui.Main.Devices).Id);
+
+        powerOffGate.TrySetResult();
+        await powerOffLightTask;
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.IsPoweringOffAny);
+        Assert.True(ui.Main.SettingsPage.CanTransferConfig);
+        Assert.True(importButton.IsEnabled);
+        Assert.True(confirmButton.IsEnabled);
+
+        // Now hold PowerOffAllLightsAsync open (IsBusy == true && IsPoweringOffAny == true) and verify restore/confirm are blocked too.
+        var powerOffAllGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ui.Bluetooth.OnConnectAsync = async (_, ct) =>
+        {
+            using var reg = ct.Register(() => powerOffAllGate.TrySetCanceled(ct));
+            await powerOffAllGate.Task;
+        };
+
+        var powerOffAllTask = ui.Main.PowerOffAllLightsAsync(TestContext.Current.CancellationToken);
+        UiHarness.Pump();
+
+        Assert.True(ui.Main.IsBusy);
+        Assert.False(ui.Main.SettingsPage.CanTransferConfig);
+        Assert.False(confirmButton.IsEnabled);
+
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+        Assert.True(ui.Main.SettingsPage.HasPendingImport);
+        Assert.Equal("ble-light", Assert.Single(ui.Host.Config.Devices).Id);
+
+        powerOffAllGate.TrySetResult();
+        await powerOffAllTask;
+        UiHarness.Pump();
+
+        // Once idle again, the preserved pending import can be confirmed cleanly.
+        Assert.True(ui.Main.SettingsPage.CanTransferConfig);
+        Assert.True(ui.Main.SettingsPage.HasPendingImport);
+        await ui.Main.SettingsPage.ConfirmImportSettingsCommand.ExecuteAsync(null);
+        UiHarness.Pump();
+
+        Assert.False(ui.Main.SettingsPage.HasPendingImport);
+        Assert.Equal("imported-light", Assert.Single(ui.Host.Config.Devices).Id);
+        Assert.Equal("imported-light", Assert.Single(ui.Main.Devices).Id);
         Assert.Empty(ui.BindingErrors);
     }
 }

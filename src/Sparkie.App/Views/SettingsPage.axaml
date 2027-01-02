@@ -330,11 +330,16 @@
                     ToolTip.Tip="Read about this version on its release page" />
             <Button Margin="0,0,8,6" Content="Open settings folder" Command="{Binding OpenSettingsFolderCommand}" />
             <Button Margin="0,0,8,6" Content="Export settings…" Command="{Binding ExportSettingsCommand}" />
-            <Button Margin="0,0,8,6" Content="Import settings…" Command="{Binding ImportSettingsCommand}" />
+            <Button x:Name="ImportSettingsButton"
+                    Margin="0,0,8,6"
+                    Content="Import settings…"
+                    IsEnabled="{Binding CanTransferConfig}"
+                    Command="{Binding ImportSettingsCommand}" />
             <Button x:Name="RestoreBackupButton"
                     Margin="0,0,8,6"
                     Content="Restore previous settings"
                     IsVisible="{Binding ShowActionBarRestoreButton}"
+                    IsEnabled="{Binding CanTransferConfig}"
                     Command="{Binding RestoreBackupSettingsCommand}" />
           </WrapPanel>
           <Border x:Name="ImportConfirmationBanner"
@@ -369,6 +374,7 @@
                 <Button x:Name="ConfirmImportButton"
                         Classes="accent"
                         Content="{Binding PendingTransferConfirmText}"
+                        IsEnabled="{Binding CanTransferConfig}"
                         Command="{Binding ConfirmImportSettingsCommand}" />
               </StackPanel>
             </StackPanel>
@@ -390,6 +396,7 @@
                         Content="Restore previous settings"
                         VerticalAlignment="Center"
                         IsVisible="{Binding ShowStatusRestoreButton}"
+                        IsEnabled="{Binding CanTransferConfig}"
                         Command="{Binding RestoreBackupSettingsCommand}" />
                 <Button x:Name="DismissConfigTransferStatusButton"
                         Content="Dismiss"
