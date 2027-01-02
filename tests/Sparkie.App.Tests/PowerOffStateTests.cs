@@ -331,7 +331,8 @@ public sealed class PowerOffStateTests
         await bleDevice.PowerOffCommand.ExecuteAsync(null);
         UiHarness.Pump();
 
-        Assert.False(bleDevice.Enabled);
+        Assert.True(bleDevice.Enabled);
+        Assert.True(bleDevice.IsSessionPoweredOff);
         Assert.True(bleDevice.HasPowerOffError);
         Assert.Contains("GATT write failed", bleDevice.PowerOffErrorText);
         Assert.True(ui.Main.HasBanner);

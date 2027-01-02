@@ -517,6 +517,129 @@ public class CaptureLifecycleTests
         await engine.StopAsync();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SyncEngine_RecoverCapture_EndsBackoffOfAFailedCapture(bool displaysChanged)
+    {
+        var allowed = false;
+        var provider = new FakeScreenCaptureProvider(_ => Volatile.Read(ref allowed)
+            ? FakeScreenCapture.Solid(new Rgb(0, 200, 120), width: 160, height: 90, description: "Display 1", incrementSequence: true)
+            : new AlwaysFailingCapture("Locked."));
+        var clock = new SimulatedClock();
+        await using var engine = new SyncEngine(provider, d => throw new NotSupportedException(d.Name), NullLog.Instance) { TimeProvider = clock };
+        var state = CaptureHealthState.Active;
+        engine.SnapshotReady += s => state = s.CaptureState;
+        var config = CreateTestConfig();
+        config.Devices.Clear();
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => state == CaptureHealthState.Error, 5000));
+
+        // The engine's clock stands still, so its backoff can't run out by itself.
+        Volatile.Write(ref allowed, true);
+        var creates = provider.CreateCount;
+        engine.RecoverCapture(displaysChanged);
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount == creates + 1, 5000));
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_RecoverCapture_RecreatesAWorkingCaptureOnlyWhenDisplaysChanged()
+    {
+        var provider = new FakeScreenCaptureProvider(_ =>
+            FakeScreenCapture.Solid(new Rgb(0, 200, 120), width: 160, height: 90, description: "Display 1", incrementSequence: true));
+        await using var engine = new SyncEngine(provider, d => throw new NotSupportedException(d.Name), NullLog.Instance);
+        var config = CreateTestConfig();
+        config.Devices.Clear();
+        engine.Start(config);
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount == 1 && engine.LoopIterationCount > 2, 5000));
+
+        engine.RecoverCapture(displaysChanged: false);
+        var loops = engine.LoopIterationCount;
+        Assert.True(SpinWait.SpinUntil(() => engine.LoopIterationCount > loops + 2, 5000));
+        Assert.Equal(1, provider.CreateCount);
+
+        engine.RecoverCapture(displaysChanged: true);
+        Assert.True(SpinWait.SpinUntil(() => provider.CreateCount == 2, 5000));
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public async Task SyncEngine_RefusedWindow_ReportsAnErrorAndBacksOff()
+    {
+        var failure = WindowCaptureRejectedException.TryCreate(new UnauthorizedAccessException("Access is denied."), "Task Manager", true, false)!;
+        var provider = new FakeScreenCaptureProvider(_ => throw failure);
+        var clock = new SimulatedClock();
+        await using var engine = new SyncEngine(provider, d => throw new NotSupportedException(d.Name), NullLog.Instance) { TimeProvider = clock };
+        EngineSnapshot? latest = null;
+        engine.SnapshotReady += s => Volatile.Write(ref latest, s);
+        var config = CreateTestConfig();
+        config.Devices.Clear();
+        engine.Start(config);
+
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref latest) is { CaptureState: CaptureHealthState.Error }, 5000));
+        Assert.Contains("administrator", Volatile.Read(ref latest)!.CaptureError);
+        var loops = engine.LoopIterationCount;
+        Assert.True(SpinWait.SpinUntil(() => engine.LoopIterationCount > loops + 1, 5000));
+        Assert.Equal(1, provider.CreateCount);
+        await engine.StopAsync();
+    }
+
+    [Fact]
+    public void WindowCaptureRejection_IsToldApartFromAWindowThatWentAway()
+    {
+        var denied = new IOException("Access is denied.", unchecked((int)0x80070005));
+        var other = new InvalidOperationException("The parameter is incorrect.");
+
+        Assert.Contains("administrator", WindowCaptureRejectedException.TryCreate(denied, "Task Manager", true, false)!.Message);
+        Assert.Contains("administrator", WindowCaptureRejectedException.TryCreate(new AggregateException(denied), "Task Manager", true, true)!.Message);
+        var refused = WindowCaptureRejectedException.TryCreate(other, "Game", true, false)!;
+        Assert.DoesNotContain("administrator", refused.Message);
+        Assert.Contains("Game", refused.Message);
+        Assert.Same(other, refused.InnerException);
+
+        Assert.Null(WindowCaptureRejectedException.TryCreate(other, "Game", true, true));
+        Assert.Null(WindowCaptureRejectedException.TryCreate(denied, "Game", false, false));
+    }
+
+    [Fact]
+    public void CaptureRecoveryCoordinator_CoalescesABurst_RemembersDisplayChanges_AndStopsWhenDisposed()
+    {
+        var clock = new SimulatedClock();
+        var events = new FakeSystemLifecycleEvents();
+        var recoveries = new List<bool>();
+        var coordinator = new CaptureRecoveryCoordinator(events, recoveries.Add, NullLog.Instance, clock);
+
+        void Wait(int ms)
+        {
+            clock.Move(TimeSpan.FromMilliseconds(ms));
+            clock.FireDue();
+        }
+
+        // Each event starts the wait again.
+        events.Recover();
+        Wait(400);
+        events.ChangeDisplays();
+        Wait(400);
+        events.Recover();
+        Wait(499);
+        Assert.Empty(recoveries);
+        Wait(1);
+        Assert.Equal([true], recoveries);
+
+        events.Recover();
+        Wait(500);
+        Assert.Equal([true, false], recoveries);
+
+        events.ChangeDisplays();
+        coordinator.Dispose();
+        Wait(500);
+        events.Recover();
+        Assert.Equal(0, clock.Armed);
+        Assert.Equal(2, recoveries.Count);
+        Assert.Equal(0, events.SubscriberCount);
+    }
+
     private sealed class PausableCapture : IScreenCapture
     {
         private readonly byte[] _blue = SolidBgra(160, 90, new Rgb(40, 120, 255));
