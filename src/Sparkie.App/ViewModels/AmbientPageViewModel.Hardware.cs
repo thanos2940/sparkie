@@ -8,6 +8,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Color;
 using Sparkie.Core.Lighting;
+using Sparkie.Core.Logging;
 using Sparkie.Core.Telemetry;
 using CoreGradientStop = Sparkie.Core.Lighting.GradientStop;
 
@@ -17,6 +18,7 @@ public sealed partial class HardwareMetricOptionViewModel : ObservableObject
 {
     private readonly Action<HardwareMetricKind> _select;
     private readonly string _availableToolTip;
+    private readonly string _unavailableToolTip;
     private readonly string _unavailablePillText;
     private bool _hasFormattedPillText;
     private bool _lastPillSupported;
@@ -31,6 +33,7 @@ public sealed partial class HardwareMetricOptionViewModel : ObservableObject
         ShortName = HardwareMetricSettings.GetShortName(metric);
         DisplayName = HardwareMetricSettings.GetDisplayName(metric);
         _availableToolTip = $"Drive lights from {DisplayName}";
+        _unavailableToolTip = $"{DisplayName} is unavailable on this hardware.";
         _unavailablePillText = $"{ShortName} · N/A";
         PillText = ShortName;
     }
@@ -42,6 +45,8 @@ public sealed partial class HardwareMetricOptionViewModel : ObservableObject
     public string DisplayName { get; }
 
     internal string AvailableToolTip => _availableToolTip;
+
+    internal string UnavailableToolTip => _unavailableToolTip;
 
     [ObservableProperty]
     public partial bool IsSelected { get; set; }
@@ -107,24 +112,27 @@ public sealed partial class AmbientPageViewModel : IDisposable
     ];
 
     private Action<HardwareTelemetrySnapshot>? _telemetryUpdatedHandler;
+    private Action<HardwareTelemetrySnapshot>? _telemetryProbedHandler;
+    private IDisposable? _telemetryLease;
+    private DispatcherTimer? _hardwareStallTimer;
+    private bool _pageActive;
+    private bool _trayShowsHardware;
+    private AmbientTargetOption? _deferredHardwareTarget;
+    private HardwareLiveState _notifiedLiveState;
+    private HardwareMetricSettings? _cachedHardwareRampTarget;
+    private List<CoreGradientStop>? _cachedHardwareRampStops;
     private HardwareTelemetrySnapshot _latestTelemetry = HardwareTelemetrySnapshot.Unavailable;
+    private DateTimeOffset? _lastTelemetryReceivedUtc;
     private int _selectedHardwareRampStopIndex;
     private string _hardwareStopHexColor = string.Empty;
     private bool _updatingHardwareStopHex;
-    private volatile bool _hardwareDisposed;
-    private bool _isPageActive;
-    private bool _telemetrySubscribed;
-    private volatile bool _isTelemetryUiActive;
-    private volatile int _telemetryActivationGeneration;
-    private Rgb? _lastHardwareLiveSwatchRgb;
+    private bool _hardwareDisposed;
     private bool _lastHardwareLiveHasValue;
     private HardwareMetricKind _lastHardwareLiveMetric;
     private double _lastHardwareLiveRoundedValue;
     private string _hardwareLiveValueText = "—";
-    private bool _isHardwareSensorLive;
-    private string _hardwareLiveStatusText = string.Empty;
-    private bool _hasHardwareUnavailableNote;
-    private string _hardwareUnavailableNote = string.Empty;
+
+    internal static readonly TimeSpan HardwareStallThreshold = HardwareTelemetrySnapshot.StallThreshold;
 
     public ObservableCollection<HardwareMetricOptionViewModel> HardwareMetrics { get; } = [];
 
@@ -137,8 +145,47 @@ public sealed partial class AmbientPageViewModel : IDisposable
         {
             if (value)
             {
-                EnsureAvailableHardwareMetricFallback();
+                // Browsing the Hardware tab must never mutate per-light overrides or persist fallback sensors.
                 SetTab(LightingMode.HardwareMetric);
+            }
+        }
+    }
+
+    public bool HasAnyAvailableHardwareMetric
+    {
+        get
+        {
+            var telemetry = _main.Host.Telemetry;
+            for (var i = 0; i < AllHardwareMetrics.Length; i++)
+            {
+                if (telemetry.IsMetricSupported(AllHardwareMetrics[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    public Rgb HardwareSelectedStopColor
+    {
+        get
+        {
+            var stops = HardwareRampStops;
+            if (stops.Count == 0)
+            {
+                return new Rgb(255, 168, 92);
+            }
+
+            var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, stops.Count - 1);
+            return stops[idx].Color;
+        }
+        set
+        {
+            if (!_updatingHardwareStopHex)
+            {
+                SetSelectedHardwareRampStopColor(value);
             }
         }
     }
@@ -154,10 +201,9 @@ public sealed partial class AmbientPageViewModel : IDisposable
         ? "Thermal colour ramp"
         : "Metric colour ramp";
 
-    public string HardwareRampStopCountText => $"{HardwareRampStops.Count} stops";
+    public string HardwareRampStopCountText => $"{GetCachedHardwareRampStops().Count} stops";
 
-    public IReadOnlyList<CoreGradientStop> HardwareRampStops =>
-        LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
+    public IReadOnlyList<CoreGradientStop> HardwareRampStops => GetCachedHardwareRampStops();
 
     public int SelectedHardwareRampStopIndex
     {
@@ -168,7 +214,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
         set
         {
-            var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
+            var stops = GetCachedHardwareRampStops();
             var clamped = stops.Count == 0 ? 0 : Math.Clamp(value, 0, stops.Count - 1);
             if (_selectedHardwareRampStopIndex != clamped)
             {
@@ -213,15 +259,158 @@ public sealed partial class AmbientPageViewModel : IDisposable
     [ObservableProperty]
     public partial IBrush HardwareSelectedStopBrush { get; private set; } = Brushes.Transparent;
 
-    public string HardwareLiveValueText => _hardwareLiveValueText;
+    public string HardwareLiveValueText
+    {
+        get
+        {
+            var metric = ActiveHardwareMetric;
+            if (_latestTelemetry.GetValue(metric) is double v && double.IsFinite(v))
+            {
+                var rounded = Math.Round(v);
+                if (!_lastHardwareLiveHasValue || _lastHardwareLiveMetric != metric || _lastHardwareLiveRoundedValue != rounded)
+                {
+                    _lastHardwareLiveHasValue = true;
+                    _lastHardwareLiveMetric = metric;
+                    _lastHardwareLiveRoundedValue = rounded;
+                    _hardwareLiveValueText = HardwareMetricSettings.FormatValue(metric, rounded);
+                }
 
-    public bool IsHardwareSensorLive => _isHardwareSensorLive;
+                return _hardwareLiveValueText;
+            }
 
-    public string HardwareLiveStatusText => _hardwareLiveStatusText;
+            _lastHardwareLiveHasValue = false;
+            _hardwareLiveValueText = "—";
+            return _hardwareLiveValueText;
+        }
+    }
 
-    public bool HasHardwareUnavailableNote => _hasHardwareUnavailableNote;
+    public bool IsHardwareSensorLive =>
+        _latestTelemetry.HasValidValue(ActiveHardwareMetric) && !IsHardwareSensorStalled;
 
-    public string HardwareUnavailableNote => _hardwareUnavailableNote;
+    /// <summary>
+    /// The sensor works on this PC but has gone quiet: either no snapshot arrives any more, or they arrive without a
+    /// value for it. Only judged while this page is listening to the sensors.
+    /// </summary>
+    public bool IsHardwareSensorStalled =>
+        _telemetryLease is not null
+        && _main.Host.Telemetry.IsMetricSupported(ActiveHardwareMetric)
+        && (_latestTelemetry.HasValidValue(ActiveHardwareMetric)
+            ? _lastTelemetryReceivedUtc is DateTimeOffset last && (_main.UtcNow() - last) >= HardwareStallThreshold
+            : _main.Host.Telemetry.GetMetricHealth(ActiveHardwareMetric) == HardwareMetricHealth.Stalled);
+
+    public bool IsHardwareSensorUnavailable =>
+        !_main.Host.Telemetry.IsMetricSupported(ActiveHardwareMetric);
+
+    public bool ShowHardwareRetryButton => IsHardwareSensorStalled || IsHardwareSensorUnavailable;
+
+    public string HardwareLiveStatusText
+    {
+        get
+        {
+            if (IsReprobingHardwareSensors)
+            {
+                return "Retrying…";
+            }
+
+            var metric = ActiveHardwareMetric;
+            if (!_main.Host.Telemetry.IsMetricSupported(metric))
+            {
+                return "Unavailable";
+            }
+
+            if (IsHardwareSensorStalled)
+            {
+                return "Paused";
+            }
+
+            if (_latestTelemetry.HasValidValue(metric))
+            {
+                return "Live";
+            }
+
+            return "Waiting for first reading…";
+        }
+    }
+
+    public bool HasHardwareUnavailableNote => !string.IsNullOrEmpty(HardwareUnavailableNote);
+
+    public string HardwareUnavailableNote
+    {
+        get
+        {
+            var telemetry = _main.Host.Telemetry;
+            var metric = ActiveHardwareMetric;
+            var metricName = HardwareMetricSettings.GetDisplayName(metric);
+            if (!telemetry.IsMetricSupported(metric))
+            {
+                return $"This PC isn't sharing {metricName}. Your lights haven't changed.";
+            }
+
+            if (IsHardwareSensorStalled)
+            {
+                return _latestTelemetry.HasValidValue(metric)
+                    ? $"Readings for {metricName} have paused. Lights are holding the last colour."
+                    : $"{metricName} has stopped sending readings. Lights show the low-threshold colour until it's back.";
+            }
+
+            if (!telemetry.IsMetricSupported(HardwareMetricKind.GpuTemperature))
+            {
+                var reason = telemetry.GetUnavailableReason(HardwareMetricKind.GpuTemperature);
+                if (!string.IsNullOrWhiteSpace(reason))
+                {
+                    return reason;
+                }
+            }
+
+            return string.Empty;
+        }
+    }
+
+    /// <summary>True while "Try again" is looking for the sensors, which can take a few seconds.</summary>
+    [ObservableProperty]
+    public partial bool IsReprobingHardwareSensors { get; private set; }
+
+    partial void OnIsReprobingHardwareSensorsChanged(bool value) => NotifyHardwareLiveState();
+
+    [RelayCommand]
+    private async Task RetryHardwareSensorAsync()
+    {
+        if (_hardwareDisposed)
+        {
+            return;
+        }
+
+        var telemetry = _main.Host.Telemetry;
+        IsReprobingHardwareSensors = true;
+        try
+        {
+            await Task.Run(telemetry.Reprobe);
+        }
+        catch (Exception ex)
+        {
+            _main.Host.Log.Warn("Telemetry", "Couldn't look for hardware sensors again.", ex);
+        }
+        finally
+        {
+            IsReprobingHardwareSensors = false;
+        }
+
+        if (_hardwareDisposed)
+        {
+            return;
+        }
+
+        // Only a new snapshot counts as a sign of life; the old one would show a dead sensor as live again.
+        if (!ReferenceEquals(telemetry.Current, _latestTelemetry))
+        {
+            ApplyTelemetrySnapshot(telemetry.Current);
+        }
+        else
+        {
+            RefreshHardwareMetricPills();
+            UpdateHardwareLiveVisuals();
+        }
+    }
 
     public bool IsHardwareWholeLight
     {
@@ -260,63 +449,82 @@ public sealed partial class AmbientPageViewModel : IDisposable
     public double HardwareLowThreshold
     {
         get => Math.Round(TargetHardwareMetric.LowThreshold);
-        set
-        {
-            if (!double.IsFinite(value))
-            {
-                return;
-            }
-
-            var (minBound, maxBound, _, _, _) = HardwareMetricSettings.GetMetricRange(ActiveHardwareMetric);
-            var clamped = Math.Clamp(Math.Round(value), minBound, Math.Min(maxBound - HardwareMetricSettings.MinThresholdGap, TargetHardwareMetric.HighThreshold - HardwareMetricSettings.MinThresholdGap));
-            if (Math.Abs(TargetHardwareMetric.LowThreshold - clamped) > 1e-6)
-            {
-                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-                foreach (var editable in lightings)
-                {
-                    editable.HardwareMetric ??= new HardwareMetricSettings();
-                    editable.HardwareMetric.LowThreshold = clamped;
-                    editable.HardwareMetric.Normalize();
-                }
-
-                NotifyHardwareThresholdProperties();
-                UpdateHardwareLiveVisuals();
-                NotifyOverridePropertiesChanged();
-                NotifyAffectedDevices(affectedDevices);
-                ApplyHardwareEditLive();
-            }
-        }
+        set => ApplyHardwareThreshold(value, isLow: true);
     }
 
     public double HardwareHighThreshold
     {
         get => Math.Round(TargetHardwareMetric.HighThreshold);
-        set
-        {
-            if (!double.IsFinite(value))
-            {
-                return;
-            }
+        set => ApplyHardwareThreshold(value, isLow: false);
+    }
 
-            var (minBound, maxBound, _, _, _) = HardwareMetricSettings.GetMetricRange(ActiveHardwareMetric);
-            var clamped = Math.Clamp(Math.Round(value), Math.Max(minBound + HardwareMetricSettings.MinThresholdGap, TargetHardwareMetric.LowThreshold + HardwareMetricSettings.MinThresholdGap), maxBound);
-            if (Math.Abs(TargetHardwareMetric.HighThreshold - clamped) > 1e-6)
+    private void ApplyHardwareThreshold(double value, bool isLow)
+    {
+        if (!double.IsFinite(value))
+        {
+            return;
+        }
+
+        var clamped = ClampHardwareThreshold(TargetHardwareMetric, value, isLow);
+        var shouldActivate = ShouldActivateHardware(out var modeChanged);
+        var changed = MutateTargetLighting(
+            differs: l => l.HardwareMetric is null || Math.Abs((isLow ? l.HardwareMetric.LowThreshold : l.HardwareMetric.HighThreshold) - clamped) > 1e-6,
+            apply: editable =>
             {
-                var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-                foreach (var editable in lightings)
+                var hw = editable.HardwareMetric ??= new HardwareMetricSettings();
+                hw.Normalize();
+
+                // Lights in a room can use different thresholds (or sensors), so each keeps its own gap.
+                if (isLow)
                 {
-                    editable.HardwareMetric ??= new HardwareMetricSettings();
-                    editable.HardwareMetric.HighThreshold = clamped;
-                    editable.HardwareMetric.Normalize();
+                    hw.LowThreshold = ClampHardwareThreshold(hw, clamped, isLow: true);
+                }
+                else
+                {
+                    hw.HighThreshold = ClampHardwareThreshold(hw, clamped, isLow: false);
                 }
 
-                NotifyHardwareThresholdProperties();
-                UpdateHardwareLiveVisuals();
-                NotifyOverridePropertiesChanged();
-                NotifyAffectedDevices(affectedDevices);
-                ApplyHardwareEditLive();
-            }
+                if (shouldActivate)
+                {
+                    editable.Mode = LightingMode.HardwareMetric;
+                }
+            },
+            notifySpecific: () =>
+            {
+                if (shouldActivate)
+                {
+                    SetActiveAmbientTab(LightingMode.HardwareMetric);
+                    NotifyModeTabProperties();
+                }
+
+                NotifyHardwareThresholdChanged(isLow);
+                UpdateHardwareLiveSwatch();
+            },
+            lightweightDrag: !shouldActivate,
+            commitConfig: !shouldActivate);
+
+        if (changed && shouldActivate)
+        {
+            _ = EnsureAmbientRunningAsync(modeChanged);
         }
+    }
+
+    private static double ClampHardwareThreshold(HardwareMetricSettings hw, double value, bool isLow)
+    {
+        const double gap = HardwareMetricSettings.MinThresholdGap;
+        var (minBound, maxBound, _, _, _) = HardwareMetricSettings.GetMetricRange(hw.Metric);
+        return isLow
+            ? Math.Clamp(Math.Round(value), minBound, Math.Max(minBound, Math.Min(maxBound, hw.HighThreshold) - gap))
+            : Math.Clamp(Math.Round(value), Math.Min(maxBound, Math.Max(minBound, hw.LowThreshold) + gap), maxBound);
+    }
+
+    /// <summary>Whether editing a Hardware control should also switch the target's lights to Hardware.</summary>
+    private bool ShouldActivateHardware(out bool modeChanged)
+    {
+        modeChanged = AnyTargetDiffers(l => l.Mode != LightingMode.HardwareMetric);
+        return IsTargetingAllLights
+            ? !IsAmbientActive || TargetLighting.Mode != LightingMode.HardwareMetric
+            : !_main.IsSyncing || modeChanged;
     }
 
     public string HardwareLowThresholdText => HardwareMetricSettings.FormatValue(ActiveHardwareMetric, HardwareLowThreshold);
@@ -368,82 +576,137 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
 
         _latestTelemetry = _main.Host.Telemetry.Current;
-        _telemetryUpdatedHandler = snapshot =>
+        if (_main.Host.Telemetry.IsProbed)
         {
-            if (!_isTelemetryUiActive)
-            {
-                return;
-            }
+            ApplySharedHardwareMetricFallback();
+        }
+        else
+        {
+            // Whoever needs the sensors first (this page, the tray or a light) makes them answer.
+            _telemetryProbedHandler = _ => Dispatcher.UIThread.Post(OnHardwareProbed);
+            _main.Host.Telemetry.Updated += _telemetryProbedHandler;
+        }
 
-            var generation = _telemetryActivationGeneration;
-            if (Dispatcher.UIThread.CheckAccess())
-            {
-                if (_isTelemetryUiActive && _telemetryActivationGeneration == generation)
-                {
-                    ApplyTelemetrySnapshot(snapshot);
-                }
-            }
-            else
-            {
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (_isTelemetryUiActive && _telemetryActivationGeneration == generation)
-                    {
-                        ApplyTelemetrySnapshot(snapshot);
-                    }
-                });
-            }
-        };
-
-        EnsureAvailableHardwareMetricFallback(persist: false);
         SyncHardwareStopHexFromSelected();
         RefreshHardwareMetricPills();
         RefreshHardwareRampPresetSelections();
-        UpdateHardwareLiveVisuals();
-        UpdateHardwareTelemetrySubscription();
+        UpdateHardwareLiveSwatch();
+        _notifiedLiveState = CaptureHardwareLiveState();
     }
 
-    public void SetActive(bool active)
+    /// <summary>Raised on the UI thread after a new sensor snapshot was taken over.</summary>
+    internal event Action? HardwareTelemetryApplied;
+
+    /// <summary>Set by the main window: whether this page can be seen. Sensors aren't read for a page nobody looks at.</summary>
+    internal void SetActive(bool active)
     {
-        if (_hardwareDisposed || _isPageActive == active)
+        _pageActive = active;
+        UpdateHardwareTelemetryDemand();
+    }
+
+    /// <summary>Set by the tray flyout while it is open and shows a live sensor reading.</summary>
+    internal void SetTrayShowsHardware(bool shows)
+    {
+        _trayShowsHardware = shows;
+        UpdateHardwareTelemetryDemand();
+    }
+
+    private void SetActiveAmbientTab(LightingMode mode)
+    {
+        _activeAmbientTab = mode;
+        if (mode != LightingMode.HardwareMetric)
+        {
+            _deferredHardwareTarget = null;
+        }
+
+        UpdateHardwareTelemetryDemand();
+    }
+
+    private void UpdateHardwareTelemetryDemand()
+    {
+        var wanted = !_hardwareDisposed && ((_pageActive && IsHardwareMode) || _trayShowsHardware || _deferredHardwareTarget is not null);
+        if (wanted == (_telemetryLease is not null))
         {
             return;
         }
 
-        _isPageActive = active;
-        UpdateHardwareTelemetrySubscription();
-    }
-
-    private bool IsHardwareTelemetryActive => !_hardwareDisposed && _isPageActive && IsHardwareMode;
-
-    private void UpdateHardwareTelemetrySubscription()
-    {
-        var shouldBeActive = IsHardwareTelemetryActive;
-        if (_isTelemetryUiActive != shouldBeActive)
+        var telemetry = _main.Host.Telemetry;
+        if (!wanted)
         {
-            _telemetryActivationGeneration++;
-            _isTelemetryUiActive = shouldBeActive;
-        }
-
-        if (_telemetryUpdatedHandler is null)
-        {
+            telemetry.Updated -= _telemetryUpdatedHandler;
+            _telemetryUpdatedHandler = null;
+            _hardwareStallTimer?.Stop();
+            _telemetryLease?.Dispose();
+            _telemetryLease = null;
             return;
         }
 
-        if (shouldBeActive)
+        // A snapshot posted for an earlier visit finds another handler in place and is dropped.
+        Action<HardwareTelemetrySnapshot>? handler = null;
+        handler = snapshot =>
         {
-            if (!_telemetrySubscribed)
+            if (Dispatcher.UIThread.CheckAccess())
             {
-                _main.Host.Telemetry.Updated += _telemetryUpdatedHandler;
-                _telemetrySubscribed = true;
-                ApplyTelemetrySnapshot(_main.Host.Telemetry.Current);
+                ApplyIfCurrent(snapshot);
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(() => ApplyIfCurrent(snapshot));
+            }
+        };
+        void ApplyIfCurrent(HardwareTelemetrySnapshot snapshot)
+        {
+            if (ReferenceEquals(_telemetryUpdatedHandler, handler))
+            {
+                ApplyTelemetrySnapshot(snapshot);
             }
         }
-        else if (_telemetrySubscribed)
+
+        _telemetryUpdatedHandler = handler;
+        telemetry.Updated += handler;
+        _telemetryLease = telemetry.AcquireLease();
+        ApplyTelemetrySnapshot(telemetry.Current);
+
+        // When snapshots stop coming nothing else would notice that the reading has gone stale.
+        _hardwareStallTimer ??= new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => NotifyHardwareLiveState());
+        _hardwareStallTimer.Start();
+    }
+
+    private void DeferHardwareActivation()
+    {
+        _deferredHardwareTarget = _selectedTarget;
+        UpdateHardwareTelemetryDemand();
+    }
+
+    /// <summary>The sensors have been looked for: settle on one that works, then do what had to wait for the answer.</summary>
+    private void OnHardwareProbed()
+    {
+        var telemetry = _main.Host.Telemetry;
+        if (_hardwareDisposed || _telemetryProbedHandler is null || !telemetry.IsProbed)
         {
-            _main.Host.Telemetry.Updated -= _telemetryUpdatedHandler;
-            _telemetrySubscribed = false;
+            return;
         }
+
+        telemetry.Updated -= _telemetryProbedHandler;
+        _telemetryProbedHandler = null;
+
+        if (ApplySharedHardwareMetricFallback() && _main.IsSyncing)
+        {
+            _main.Host.Engine.UpdateConfig(_main.BuildEngineConfigSnapshot());
+        }
+
+        ApplyTelemetrySnapshot(telemetry.Current);
+        NotifyHardwarePropertiesChanged();
+        OnPropertyChanged(nameof(AmbientHeadline));
+
+        var target = _deferredHardwareTarget;
+        _deferredHardwareTarget = null;
+        if (target is not null && IsHardwareMode && ReferenceEquals(target, _selectedTarget))
+        {
+            ActivateTab(LightingMode.HardwareMetric);
+        }
+
+        UpdateHardwareTelemetryDemand();
     }
 
     public void Dispose()
@@ -454,31 +717,39 @@ public sealed partial class AmbientPageViewModel : IDisposable
         }
 
         _hardwareDisposed = true;
-        _isTelemetryUiActive = false;
-        _telemetryActivationGeneration++;
-        if (_telemetrySubscribed && _telemetryUpdatedHandler is not null)
+        if (_telemetryProbedHandler is not null)
         {
-            _main.Host.Telemetry.Updated -= _telemetryUpdatedHandler;
-            _telemetrySubscribed = false;
+            _main.Host.Telemetry.Updated -= _telemetryProbedHandler;
+            _telemetryProbedHandler = null;
         }
 
-        _telemetryUpdatedHandler = null;
+        UpdateHardwareTelemetryDemand();
     }
 
     private void ApplyTelemetrySnapshot(HardwareTelemetrySnapshot snapshot)
     {
         _latestTelemetry = snapshot;
+        if (snapshot.HasValidValue(ActiveHardwareMetric))
+        {
+            _lastTelemetryReceivedUtc = _main.UtcNow();
+        }
+
         RefreshHardwareMetricPills();
         UpdateHardwareLiveVisuals();
+        HardwareTelemetryApplied?.Invoke();
     }
 
-    private void EnsureAvailableHardwareMetricFallback(bool persist = true)
+    /// <summary>
+    /// Points the shared lighting at a sensor this PC has when its own isn't available. Lights with their own lighting
+    /// keep what was chosen for them.
+    /// </summary>
+    private bool ApplySharedHardwareMetricFallback()
     {
         var telemetry = _main.Host.Telemetry;
-        var current = TargetHardwareMetric.Metric;
-        if (telemetry.IsMetricSupported(current))
+        var shared = _main.Host.Config.Lighting.HardwareMetric ??= new HardwareMetricSettings();
+        if (telemetry.IsMetricSupported(shared.Metric))
         {
-            return;
+            return false;
         }
 
         HardwareMetricKind? fallback = null;
@@ -502,33 +773,17 @@ public sealed partial class AmbientPageViewModel : IDisposable
             }
         }
 
-        if (fallback is not { } next || next == current)
+        if (fallback is not { } next)
         {
-            return;
+            return false;
         }
 
         var (_, _, defaultLow, defaultHigh, _) = HardwareMetricSettings.GetMetricRange(next);
-        if (persist)
-        {
-            var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-            foreach (var editable in lightings)
-            {
-                editable.HardwareMetric ??= new HardwareMetricSettings();
-                editable.HardwareMetric.Metric = next;
-                editable.HardwareMetric.LowThreshold = defaultLow;
-                editable.HardwareMetric.HighThreshold = defaultHigh;
-                editable.HardwareMetric.Normalize();
-            }
-
-            NotifyAffectedDevices(affectedDevices);
-        }
-        else
-        {
-            TargetHardwareMetric.Metric = next;
-            TargetHardwareMetric.LowThreshold = defaultLow;
-            TargetHardwareMetric.HighThreshold = defaultHigh;
-            TargetHardwareMetric.Normalize();
-        }
+        shared.Metric = next;
+        shared.LowThreshold = defaultLow;
+        shared.HighThreshold = defaultHigh;
+        shared.Normalize();
+        return true;
     }
 
     public void SelectHardwareMetric(HardwareMetricKind metric)
@@ -559,8 +814,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             editable.Mode = LightingMode.HardwareMetric;
         }
 
-        _activeAmbientTab = LightingMode.HardwareMetric;
-        UpdateHardwareTelemetrySubscription();
+        SetActiveAmbientTab(LightingMode.HardwareMetric);
         NotifyModeTabProperties();
         NotifyHardwarePropertiesChanged();
         OnPropertyChanged(nameof(AmbientHeadline));
@@ -586,8 +840,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             editable.Mode = LightingMode.HardwareMetric;
         }
 
-        _activeAmbientTab = LightingMode.HardwareMetric;
-        UpdateHardwareTelemetrySubscription();
+        SetActiveAmbientTab(LightingMode.HardwareMetric);
         NotifyModeTabProperties();
         OnPropertyChanged(nameof(IsHardwareWholeLight));
         OnPropertyChanged(nameof(IsHardwareLevelGauge));
@@ -610,21 +863,23 @@ public sealed partial class AmbientPageViewModel : IDisposable
     [RelayCommand(CanExecute = nameof(CanAddHardwareRampStop))]
     private void AddHardwareRampStop()
     {
-        var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
-        if (stops.Count >= LightingSettings.MaxGradientStops)
+        var stops = GetCachedHardwareRampStops();
+        if (stops.Count is 0 or >= LightingSettings.MaxGradientStops)
         {
             return;
         }
 
-        var bestPos = 0.5;
-        var bestGap = -1.0;
-        for (var i = 0; i < stops.Count - 1; i++)
+        // The widest gap gets the new stop, counting the ends of the bar before the first and after the last one.
+        var bestGap = stops[0].Position;
+        var bestPos = bestGap * 0.5;
+        for (var i = 0; i < stops.Count; i++)
         {
-            var gap = stops[i + 1].Position - stops[i].Position;
+            var next = i + 1 < stops.Count ? stops[i + 1].Position : 1.0;
+            var gap = next - stops[i].Position;
             if (gap > bestGap)
             {
                 bestGap = gap;
-                bestPos = (stops[i].Position + stops[i + 1].Position) * 0.5;
+                bestPos = (stops[i].Position + next) * 0.5;
             }
         }
 
@@ -633,14 +888,14 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     public void InsertHardwareRampStopAt(double position)
     {
-        var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
+        List<CoreGradientStop> stops = [.. GetCachedHardwareRampStops()];
         if (stops.Count >= LightingSettings.MaxGradientStops)
         {
             return;
         }
 
         var clampedPos = double.IsFinite(position) ? Math.Clamp(position, 0.0, 1.0) : 0.5;
-        var sampledColor = LightingGradients.SampleSrgb(stops.ToArray(), clampedPos);
+        var sampledColor = LightingGradients.SampleSrgb(CollectionsMarshal.AsSpan(stops), clampedPos);
         var inserted = new CoreGradientStop(clampedPos, sampledColor);
 
         var insertIndex = 0;
@@ -656,7 +911,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     public int MoveHardwareRampStop(int index, double position)
     {
-        var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
+        List<CoreGradientStop> stops = [.. GetCachedHardwareRampStops()];
         if (stops.Count == 0)
         {
             return 0;
@@ -675,14 +930,14 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
         stops.Insert(newIndex, moved);
         _selectedHardwareRampStopIndex = newIndex;
-        ApplyHardwareRampStops(stops);
+        ApplyHardwareRampStops(stops, isDrag: true);
         return newIndex;
     }
 
     [RelayCommand(CanExecute = nameof(CanRemoveHardwareRampStop))]
     private void RemoveSelectedHardwareRampStop()
     {
-        var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
+        List<CoreGradientStop> stops = [.. GetCachedHardwareRampStops()];
         if (stops.Count <= LightingSettings.MinGradientStops)
         {
             return;
@@ -722,40 +977,80 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void SetSelectedHardwareRampStopColor(Rgb color)
     {
-        var stops = LightingSettings.NormalizeGradientStops(TargetHardwareMetric.ColorRamp);
+        List<CoreGradientStop> stops = [.. GetCachedHardwareRampStops()];
         var idx = Math.Clamp(_selectedHardwareRampStopIndex, 0, stops.Count - 1);
         if (stops[idx].Color == color)
         {
             return;
         }
 
+        // The colour picker sends a stream of colours while dragging.
         stops[idx] = stops[idx] with { Color = color };
-        ApplyHardwareRampStops(stops, syncHex: false);
-        HardwareSelectedStopBrush = new ImmutableSolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
+        ApplyHardwareRampStops(stops, isDrag: true);
     }
 
-    private void ApplyHardwareRampStops(List<CoreGradientStop> stops, bool syncHex = true)
+    /// <param name="isDrag">
+    /// One of many quick edits with the same number of stops: the lights follow at the config debounce (80 ms) instead
+    /// of on every pointer move, and the previews aren't rebuilt.
+    /// </param>
+    private void ApplyHardwareRampStops(List<CoreGradientStop> stops, bool isDrag = false)
     {
         var normalized = LightingSettings.NormalizeGradientStops(stops);
-        var (lightings, affectedDevices) = GetOrCreateEditableTargets();
-        foreach (var editable in lightings)
+        var shouldActivate = ShouldActivateHardware(out var modeChanged);
+        MutateTargetLighting(
+            differs: null,
+            apply: editable =>
+            {
+                editable.HardwareMetric ??= new HardwareMetricSettings();
+                editable.HardwareMetric.ColorRamp = [.. normalized];
+                if (shouldActivate)
+                {
+                    editable.Mode = LightingMode.HardwareMetric;
+                }
+            },
+            notifySpecific: () =>
+            {
+                if (shouldActivate)
+                {
+                    SetActiveAmbientTab(LightingMode.HardwareMetric);
+                    NotifyModeTabProperties();
+                }
+
+                _selectedHardwareRampStopIndex = Math.Clamp(_selectedHardwareRampStopIndex, 0, normalized.Count - 1);
+                SyncHardwareStopHexFromSelected();
+                NotifyHardwareRampProperties(countChanged: !isDrag);
+                RefreshHardwareRampPresetSelections();
+                UpdateHardwareLiveSwatch();
+            },
+            lightweightDrag: isDrag && !shouldActivate,
+            updateEngineImmediately: true,
+            commitConfig: !shouldActivate);
+
+        if (shouldActivate)
         {
-            editable.HardwareMetric ??= new HardwareMetricSettings();
-            editable.HardwareMetric.ColorRamp = [.. normalized];
+            _ = EnsureAmbientRunningAsync(modeChanged);
+        }
+    }
+
+    private List<CoreGradientStop> GetCachedHardwareRampStops()
+    {
+        var target = TargetHardwareMetric;
+        if (_cachedHardwareRampStops is not null &&
+            ReferenceEquals(_cachedHardwareRampTarget, target) &&
+            RawStopsMatchCached(target.ColorRamp, _cachedHardwareRampStops))
+        {
+            return _cachedHardwareRampStops;
         }
 
-        _selectedHardwareRampStopIndex = Math.Clamp(_selectedHardwareRampStopIndex, 0, normalized.Count - 1);
-        if (syncHex)
-        {
-            SyncHardwareStopHexFromSelected();
-        }
+        _cachedHardwareRampTarget = target;
+        _cachedHardwareRampStops = LightingSettings.NormalizeGradientStops(target.ColorRamp);
+        return _cachedHardwareRampStops;
+    }
 
-        NotifyHardwareRampProperties();
-        RefreshHardwareRampPresetSelections();
-        UpdateHardwareLiveVisuals();
-        NotifyOverridePropertiesChanged();
-        NotifyAffectedDevices(affectedDevices);
-        ApplyHardwareEditLive();
+    private void InvalidateHardwareRampStopsCache()
+    {
+        _cachedHardwareRampTarget = null;
+        _cachedHardwareRampStops = null;
     }
 
     private void ApplyHardwareEditLive()
@@ -766,8 +1061,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
         if (shouldActivate)
         {
-            _activeAmbientTab = LightingMode.HardwareMetric;
-            UpdateHardwareTelemetrySubscription();
+            SetActiveAmbientTab(LightingMode.HardwareMetric);
             var (lightings, affectedDevices) = GetOrCreateEditableTargets();
             var modeChanged = lightings.Any(l => l.Mode != LightingMode.HardwareMetric);
             foreach (var editable in lightings)
@@ -785,7 +1079,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
             _main.ConfigChanged();
             if (_main.IsSyncing)
             {
-                _main.Host.Engine.UpdateConfig(_main.Host.Config.Clone());
+                _main.Host.Engine.UpdateConfig(_main.BuildEngineConfigSnapshot());
             }
         }
     }
@@ -796,10 +1090,12 @@ public sealed partial class AmbientPageViewModel : IDisposable
         OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(IsHardwareMode));
+        OnPropertyChanged(nameof(IsDeviceSceneMode));
     }
 
     private void NotifyHardwarePropertiesChanged()
     {
+        InvalidateHardwareRampStopsCache();
         OnPropertyChanged(nameof(ActiveHardwareMetric));
         OnPropertyChanged(nameof(HardwareMetricDisplayName));
         OnPropertyChanged(nameof(HardwareRampTitle));
@@ -831,11 +1127,38 @@ public sealed partial class AmbientPageViewModel : IDisposable
         OnPropertyChanged(nameof(HardwareRampTick3));
     }
 
-    private void NotifyHardwareRampProperties()
+    private void NotifyHardwareThresholdChanged(bool isLow)
+    {
+        if (isLow)
+        {
+            OnPropertyChanged(nameof(HardwareHighThresholdMin));
+            OnPropertyChanged(nameof(HardwareLowThreshold));
+            OnPropertyChanged(nameof(HardwareLowThresholdText));
+            OnPropertyChanged(nameof(HardwareRampTick0));
+        }
+        else
+        {
+            OnPropertyChanged(nameof(HardwareLowThresholdMax));
+            OnPropertyChanged(nameof(HardwareHighThreshold));
+            OnPropertyChanged(nameof(HardwareHighThresholdText));
+            OnPropertyChanged(nameof(HardwareCriticalPulseSubtitle));
+            OnPropertyChanged(nameof(HardwareRampTick3));
+        }
+
+        OnPropertyChanged(nameof(HardwareRampTick1));
+        OnPropertyChanged(nameof(HardwareRampTick2));
+    }
+
+    private void NotifyHardwareRampProperties(bool countChanged = true)
     {
         OnPropertyChanged(nameof(HardwareRampStops));
-        OnPropertyChanged(nameof(HardwareRampStopCountText));
         OnPropertyChanged(nameof(SelectedHardwareRampStopIndex));
+        if (!countChanged)
+        {
+            return;
+        }
+
+        OnPropertyChanged(nameof(HardwareRampStopCountText));
         OnPropertyChanged(nameof(CanAddHardwareRampStop));
         OnPropertyChanged(nameof(CanRemoveHardwareRampStop));
         AddHardwareRampStopCommand.NotifyCanExecuteChanged();
@@ -857,8 +1180,9 @@ public sealed partial class AmbientPageViewModel : IDisposable
         {
             _hardwareStopHexColor = color.ToHex();
             OnPropertyChanged(nameof(HardwareStopHexColor));
+            OnPropertyChanged(nameof(HardwareSelectedStopColor));
             IsHardwareStopHexInvalid = false;
-            HardwareSelectedStopBrush = new ImmutableSolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
+            HardwareSelectedStopBrush = WithColor(HardwareSelectedStopBrush, color);
         }
         finally
         {
@@ -874,15 +1198,11 @@ public sealed partial class AmbientPageViewModel : IDisposable
         foreach (var pill in HardwareMetrics)
         {
             var supported = telemetry.IsMetricSupported(pill.Metric);
-            var availabilityChanged = pill.ToolTip is null || pill.IsAvailable != supported;
             pill.IsAvailable = supported;
             pill.IsSelected = pill.Metric == active;
-            if (availabilityChanged)
-            {
-                pill.ToolTip = supported
-                    ? pill.AvailableToolTip
-                    : telemetry.GetUnavailableReason(pill.Metric) ?? $"{pill.DisplayName} is unavailable on this hardware.";
-            }
+            pill.ToolTip = supported
+                ? pill.AvailableToolTip
+                : telemetry.GetUnavailableReason(pill.Metric) ?? pill.UnavailableToolTip;
 
             pill.UpdatePillText(supported, pill.IsSelected, supported && !pill.IsSelected ? _latestTelemetry.GetValue(pill.Metric) : null);
         }
@@ -913,98 +1233,99 @@ public sealed partial class AmbientPageViewModel : IDisposable
 
     private void UpdateHardwareLiveVisuals()
     {
+        UpdateHardwareLiveSwatch();
+        NotifyHardwareLiveState();
+    }
+
+    private void UpdateHardwareLiveSwatch()
+    {
         var hw = TargetHardwareMetric;
-        var metric = hw.Metric;
-        var rawValue = _latestTelemetry.GetValue(metric);
-        var hasValidValue = rawValue is double v && double.IsFinite(v);
-        var reading = hasValidValue ? rawValue!.Value : hw.LowThreshold;
+        var reading = _latestTelemetry.GetValue(hw.Metric) is double v && double.IsFinite(v)
+            ? v
+            : hw.LowThreshold;
         var normalized = HardwareMetricRenderer.NormalizeReading(reading, hw.LowThreshold, hw.HighThreshold);
-        var rampSpan = hw.ColorRamp is { Count: > 0 } ramp
-            ? CollectionsMarshal.AsSpan(ramp)
-            : ReadOnlySpan<CoreGradientStop>.Empty;
-        var rgb = LightingGradients.SampleSrgb(rampSpan, normalized);
-        if (_lastHardwareLiveSwatchRgb != rgb)
+        var rgb = LightingGradients.SampleSrgb(CollectionsMarshal.AsSpan(GetCachedHardwareRampStops()), normalized);
+        HardwareLiveSwatchBrush = WithColor(HardwareLiveSwatchBrush, rgb);
+    }
+
+    /// <summary>Keeps the brush when it already has the colour, so nothing is redrawn for an unchanged reading.</summary>
+    private static IBrush WithColor(IBrush current, Rgb rgb)
+    {
+        var color = Color.FromRgb(rgb.R, rgb.G, rgb.B);
+        return current is ImmutableSolidColorBrush existing && existing.Color == color
+            ? current
+            : new ImmutableSolidColorBrush(color);
+    }
+
+    /// <summary>What the live readout shows. Compared with what was last announced, so steady readings cost no UI work.</summary>
+    private readonly record struct HardwareLiveState(
+        string Value,
+        bool IsLive,
+        bool IsStalled,
+        bool IsUnavailable,
+        string Status,
+        string Note,
+        bool HasAnyMetric);
+
+    private HardwareLiveState CaptureHardwareLiveState() => new(
+        HardwareLiveValueText,
+        IsHardwareSensorLive,
+        IsHardwareSensorStalled,
+        IsHardwareSensorUnavailable,
+        HardwareLiveStatusText,
+        HardwareUnavailableNote,
+        HasAnyAvailableHardwareMetric);
+
+    private void NotifyHardwareLiveState()
+    {
+        var previous = _notifiedLiveState;
+        var next = CaptureHardwareLiveState();
+        if (next == previous)
         {
-            _lastHardwareLiveSwatchRgb = rgb;
-            HardwareLiveSwatchBrush = new ImmutableSolidColorBrush(Color.FromRgb(rgb.R, rgb.G, rgb.B));
+            return;
         }
 
-        string liveValueText;
-        if (hasValidValue)
+        _notifiedLiveState = next;
+        if (next.Value != previous.Value)
         {
-            var rounded = Math.Round(reading);
-            if (_lastHardwareLiveHasValue && _lastHardwareLiveMetric == metric && _lastHardwareLiveRoundedValue == rounded)
-            {
-                liveValueText = _hardwareLiveValueText;
-            }
-            else
-            {
-                _lastHardwareLiveHasValue = true;
-                _lastHardwareLiveMetric = metric;
-                _lastHardwareLiveRoundedValue = rounded;
-                liveValueText = HardwareMetricSettings.FormatValue(metric, rounded);
-            }
-        }
-        else
-        {
-            _lastHardwareLiveHasValue = false;
-            liveValueText = "—";
-        }
-
-        if (!string.Equals(_hardwareLiveValueText, liveValueText, StringComparison.Ordinal))
-        {
-            _hardwareLiveValueText = liveValueText;
             OnPropertyChanged(nameof(HardwareLiveValueText));
         }
 
-        if (_isHardwareSensorLive != hasValidValue)
+        if (next.IsLive != previous.IsLive)
         {
-            _isHardwareSensorLive = hasValidValue;
             OnPropertyChanged(nameof(IsHardwareSensorLive));
         }
 
-        var telemetry = _main.Host.Telemetry;
-        var liveStatusText = hasValidValue
-            ? "Live"
-            : telemetry.IsMetricSupported(metric) ? "Waiting…" : "Unavailable";
-        if (!string.Equals(_hardwareLiveStatusText, liveStatusText, StringComparison.Ordinal))
+        if (next.IsStalled != previous.IsStalled)
         {
-            _hardwareLiveStatusText = liveStatusText;
+            OnPropertyChanged(nameof(IsHardwareSensorStalled));
+        }
+
+        if (next.IsUnavailable != previous.IsUnavailable)
+        {
+            OnPropertyChanged(nameof(IsHardwareSensorUnavailable));
+        }
+
+        if ((next.IsStalled || next.IsUnavailable) != (previous.IsStalled || previous.IsUnavailable))
+        {
+            OnPropertyChanged(nameof(ShowHardwareRetryButton));
+        }
+
+        if (next.Status != previous.Status)
+        {
             OnPropertyChanged(nameof(HardwareLiveStatusText));
         }
 
-        var unavailableNote = ComputeHardwareUnavailableNote(telemetry, metric);
-        if (!string.Equals(_hardwareUnavailableNote, unavailableNote, StringComparison.Ordinal))
+        if (next.Note != previous.Note)
         {
-            _hardwareUnavailableNote = unavailableNote;
+            OnPropertyChanged(nameof(HasHardwareUnavailableNote));
             OnPropertyChanged(nameof(HardwareUnavailableNote));
         }
 
-        var hasUnavailableNote = !string.IsNullOrEmpty(unavailableNote);
-        if (_hasHardwareUnavailableNote != hasUnavailableNote)
+        if (next.HasAnyMetric != previous.HasAnyMetric)
         {
-            _hasHardwareUnavailableNote = hasUnavailableNote;
-            OnPropertyChanged(nameof(HasHardwareUnavailableNote));
+            OnPropertyChanged(nameof(HasAnyAvailableHardwareMetric));
         }
-    }
-
-    private static string ComputeHardwareUnavailableNote(IHardwareTelemetryProvider telemetry, HardwareMetricKind activeMetric)
-    {
-        if (!telemetry.IsMetricSupported(HardwareMetricKind.GpuTemperature))
-        {
-            var reason = telemetry.GetUnavailableReason(HardwareMetricKind.GpuTemperature);
-            if (!string.IsNullOrWhiteSpace(reason))
-            {
-                return reason;
-            }
-        }
-
-        if (!telemetry.IsMetricSupported(activeMetric))
-        {
-            return telemetry.GetUnavailableReason(activeMetric) ?? "Selected sensor is unavailable on this hardware.";
-        }
-
-        return string.Empty;
     }
 
     private string FormatRampTick(double fraction, bool plusSuffix)
