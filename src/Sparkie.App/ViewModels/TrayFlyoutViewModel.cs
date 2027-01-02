@@ -1,8 +1,13 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Sparkie.Core.Color;
 using Sparkie.Core.Lighting;
+using Sparkie.Core.Telemetry;
+using CoreGradientStop = Sparkie.Core.Lighting.GradientStop;
 
 namespace Sparkie.App.ViewModels;
 
@@ -15,7 +20,28 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private readonly Action _openWindow;
     private readonly Action _quit;
     private bool _updatingAmbientBrightness;
-    private static readonly IReadOnlyList<GradientStop> FallbackGradientStops = LightingSettings.CreateDefaultGradientStops();
+    private static readonly IReadOnlyList<CoreGradientStop> FallbackGradientStops = LightingSettings.CreateDefaultGradientStops();
+    private static readonly HardwareMetricSettings FallbackHardwareMetric = new();
+    private static readonly CoreGradientStop[] FallbackHardwareRamp = [.. HardwareMetricSettings.CreateDefaultColorRamp()];
+    private static readonly HardwareMetricKind[] AllHardwareMetrics =
+    [
+        HardwareMetricKind.GpuTemperature,
+        HardwareMetricKind.GpuLoad,
+        HardwareMetricKind.CpuLoad,
+        HardwareMetricKind.VramUsage,
+        HardwareMetricKind.RamUsage,
+    ];
+    private readonly string[] _supportedHardwareToolTips;
+    private readonly string[] _unavailableHardwareToolTips;
+    private HardwareTelemetrySnapshot _latestTelemetry = HardwareTelemetrySnapshot.Unavailable;
+    private Rgb? _lastHardwareSwatchRgb;
+    private HardwareMetricKind? _lastHardwareMetric;
+    private double _lastHardwareReading = double.NaN;
+    private bool? _lastHardwareSupported;
+    private string _hardwareMetricDisplayName = HardwareMetricSettings.GetDisplayName(HardwareMetricKind.GpuTemperature);
+    private string _hardwareLiveValueText = "—";
+    private bool _isHardwareSensorLive;
+    private string _hardwareLiveStatusText = "Waiting…";
     private bool _disposed;
     private bool _isActive = true;
     private bool _dirtyWhileInactive;
@@ -30,7 +56,15 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         QuickSwatches = BuildQuickSwatches(SelectGlobalSwatch);
         QuickGradients = [.. LightingGradients.Presets.Select(preset => new GradientPresetItemViewModel(preset, SelectGlobalGradient))];
         QuickScenes = [.. LightingScenes.All.Select(scene => new LightingSceneItemViewModel(scene, SelectGlobalScene))];
+        QuickHardwareMetrics = [.. AllHardwareMetrics.Select(metric => new HardwareMetricOptionViewModel(metric, SelectGlobalHardwareMetric)
+        {
+            PillText = GetCompactHardwarePillLabel(metric),
+        })];
+        _supportedHardwareToolTips = [.. QuickHardwareMetrics.Select(p => $"Drive lights from {p.DisplayName}")];
+        _unavailableHardwareToolTips = [.. QuickHardwareMetrics.Select(p => $"{p.DisplayName} is unavailable on this hardware.")];
+        _latestTelemetry = Main.Host.Telemetry.Current;
         RefreshSelections();
+        RefreshHardwareTelemetryVisuals();
 
         Main.PropertyChanged += OnMainPropertyChanged;
         Main.DeviceScenePickerOpened += OnDeviceScenePickerOpened;
@@ -42,6 +76,8 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     internal int RefreshSelectionsCount { get; private set; }
 
+    internal int TelemetryUpdatesAppliedCount { get; private set; }
+
     public void SetActive(bool active)
     {
         if (_disposed || _isActive == active)
@@ -50,13 +86,21 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
 
         _isActive = active;
-        if (active && _dirtyWhileInactive)
+        if (active)
         {
-            _dirtyWhileInactive = false;
-            NotifyModeState();
-            NotifyCaptureAlertState();
-            OnPropertyChanged(nameof(IsOverrideUndoVisible));
-            OnPropertyChanged(nameof(OverrideUndoText));
+            _latestTelemetry = Main.Host.Telemetry.Current;
+            if (_dirtyWhileInactive)
+            {
+                _dirtyWhileInactive = false;
+                NotifyModeState();
+                NotifyCaptureAlertState();
+                OnPropertyChanged(nameof(IsOverrideUndoVisible));
+                OnPropertyChanged(nameof(OverrideUndoText));
+            }
+            else
+            {
+                RefreshHardwareTelemetryVisuals();
+            }
         }
 
         UpdateHardwareDemand();
@@ -68,9 +112,18 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void OnHardwareTelemetryApplied()
     {
+        if (_disposed || !_isActive)
+        {
+            return;
+        }
+
+        _latestTelemetry = Main.Host.Telemetry.Current;
+        TelemetryUpdatesAppliedCount++;
+        RefreshHardwareTelemetryVisuals();
+
         // The Ambient page may be showing another light's sensor, so its own notifications aren't enough here.
-        var summary = _isActive ? HardwareSummaryText : null;
-        if (summary is not null && summary != _notifiedHardwareSummary)
+        var summary = HardwareSummaryText;
+        if (summary != _notifiedHardwareSummary)
         {
             _notifiedHardwareSummary = summary;
             OnPropertyChanged(nameof(HardwareSummaryText));
@@ -87,6 +140,20 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     /// <summary>Tray-owned scene presets shown in Scenes mode (always target global lighting).</summary>
     public IReadOnlyList<LightingSceneItemViewModel> QuickScenes { get; }
+
+    /// <summary>Tray-owned hardware sensor pills shown in Hardware mode (always target global lighting).</summary>
+    public IReadOnlyList<HardwareMetricOptionViewModel> QuickHardwareMetrics { get; }
+
+    [ObservableProperty]
+    public partial IBrush HardwareLiveSwatchBrush { get; private set; } = Brushes.Transparent;
+
+    public string HardwareMetricDisplayName => _hardwareMetricDisplayName;
+
+    public string HardwareLiveValueText => _hardwareLiveValueText;
+
+    public bool IsHardwareSensorLive => _isHardwareSensorLive;
+
+    public string HardwareLiveStatusText => _hardwareLiveStatusText;
 
     /// <summary>True when a recently cleared set of per-light overrides can be restored via Undo.</summary>
     public bool IsOverrideUndoVisible => Main.IsOverrideUndoVisible;
@@ -218,6 +285,12 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
     }
 
+    public bool IsHardwareMetricMode
+    {
+        get => IsHardwareMode;
+        set => IsHardwareMode = value;
+    }
+
     /// <summary>Every light plays its own firmware scene. Scenes are picked on the Ambient page, so this has no mode tile.</summary>
     public bool IsDeviceSceneMode => Main.EffectiveLightingSummary.IsUniformDeviceScene;
 
@@ -235,7 +308,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     /// <summary>Sparkie doesn't send colours to lights that play their own scene, so it can't dim them.</summary>
     public bool ShowBrightness => !IsDeviceSceneMode;
 
-    public Avalonia.Media.IBrush HardwareSummaryBrush => Main.AmbientPage.HardwareLiveSwatchBrush;
+    public Avalonia.Media.IBrush HardwareSummaryBrush => HardwareLiveSwatchBrush;
 
     public string HardwareSummaryText
     {
@@ -254,7 +327,6 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 : $"{name} · Unavailable";
         }
     }
-
     /// <summary>Mode-aware power button label: "Sync on/off", "Ambient on/off", or "Mixed on/off" derived from effective light modes.</summary>
     public string PowerButtonText => IsMixedMode
         ? (Main.IsSyncing ? "Mixed on" : "Mixed off")
@@ -503,6 +575,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     private void SetLightingMode(LightingMode mode)
     {
+        if (mode == LightingMode.HardwareMetric)
+        {
+            EnsureGlobalAvailableHardwareMetricFallback();
+        }
+
         var previousMode = Main.Host.Config.Lighting.Mode;
         var modeLabel = mode switch
         {
@@ -577,6 +654,80 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         {
             Main.SetOverrideUndoSnapshot(snapshot);
         }
+    }
+
+    private void SelectGlobalHardwareMetric(HardwareMetricKind metric)
+    {
+        if (!Main.Host.Telemetry.IsMetricSupported(metric))
+        {
+            return;
+        }
+
+        var previousMode = Main.Host.Config.Lighting.Mode;
+        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != LightingMode.HardwareMetric ? previousMode : null);
+        var cleared = Main.ClearAllLightingOverrides(notify: false);
+        var lighting = Main.Host.Config.Lighting;
+        var modeChanged = cleared || lighting.Mode != LightingMode.HardwareMetric;
+        lighting.HardwareMetric ??= new HardwareMetricSettings();
+
+        var previousUnit = HardwareMetricSettings.GetMetricRange(lighting.HardwareMetric.Metric).Unit;
+        var (_, _, defaultLow, defaultHigh, nextUnit) = HardwareMetricSettings.GetMetricRange(metric);
+        lighting.HardwareMetric.Metric = metric;
+        if (!string.Equals(previousUnit, nextUnit, StringComparison.Ordinal))
+        {
+            lighting.HardwareMetric.LowThreshold = defaultLow;
+            lighting.HardwareMetric.HighThreshold = defaultHigh;
+        }
+
+        lighting.HardwareMetric.Normalize();
+        lighting.Mode = LightingMode.HardwareMetric;
+        ApplyGlobalAmbientEdit(modeChanged);
+        if (cleared && snapshot is not null)
+        {
+            Main.SetOverrideUndoSnapshot(snapshot);
+        }
+    }
+
+    private void EnsureGlobalAvailableHardwareMetricFallback()
+    {
+        var telemetry = Main.Host.Telemetry;
+        var hw = Main.Host.Config.Lighting.HardwareMetric ??= new HardwareMetricSettings();
+        if (telemetry.IsMetricSupported(hw.Metric))
+        {
+            return;
+        }
+
+        HardwareMetricKind? fallback = null;
+        if (telemetry.IsMetricSupported(HardwareMetricKind.CpuLoad))
+        {
+            fallback = HardwareMetricKind.CpuLoad;
+        }
+        else if (telemetry.IsMetricSupported(HardwareMetricKind.RamUsage))
+        {
+            fallback = HardwareMetricKind.RamUsage;
+        }
+        else
+        {
+            foreach (var candidate in AllHardwareMetrics)
+            {
+                if (telemetry.IsMetricSupported(candidate))
+                {
+                    fallback = candidate;
+                    break;
+                }
+            }
+        }
+
+        if (fallback is not { } next || next == hw.Metric)
+        {
+            return;
+        }
+
+        var (_, _, defaultLow, defaultHigh, _) = HardwareMetricSettings.GetMetricRange(next);
+        hw.Metric = next;
+        hw.LowThreshold = defaultLow;
+        hw.HighThreshold = defaultHigh;
+        hw.Normalize();
     }
 
     private void ApplyGlobalAmbientEdit(bool modeChanged)
@@ -692,6 +843,10 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 or nameof(AmbientPageViewModel.GradientStops)
                 or nameof(AmbientPageViewModel.IsSceneMode)
                 or nameof(AmbientPageViewModel.IsHardwareMode)
+                or nameof(AmbientPageViewModel.ActiveHardwareMetric)
+                or nameof(AmbientPageViewModel.HardwareRampStops)
+                or nameof(AmbientPageViewModel.HardwareLowThreshold)
+                or nameof(AmbientPageViewModel.HardwareHighThreshold)
                 or nameof(AmbientPageViewModel.HexColor)
                 or nameof(AmbientPageViewModel.KelvinText))
         {
@@ -721,6 +876,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(IsHardwareMode));
+        OnPropertyChanged(nameof(IsHardwareMetricMode));
         OnPropertyChanged(nameof(IsDeviceSceneMode));
         OnPropertyChanged(nameof(DeviceSceneSummaryText));
         OnPropertyChanged(nameof(ShowBrightness));
@@ -734,6 +890,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(AmbientBrightnessPercent));
         OnPropertyChanged(nameof(BrightnessToolTip));
         NotifyCaptureAlertState();
+        if (_isActive && IsHardwareMode)
+        {
+            _latestTelemetry = Main.Host.Telemetry.Current;
+        }
+
         RefreshSelections();
         UpdateHardwareDemand();
     }
@@ -808,14 +969,140 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 }
             }
         }
+
+        if (summary.IsUniformHardwareMetric)
+        {
+            RefreshHardwareTelemetryVisuals();
+        }
     }
 
-    private static IReadOnlyList<GradientStop> EffectiveGradientStops(LightingSettings lighting) =>
+    private HardwareMetricSettings ResolveEffectiveHardwareMetric()
+    {
+        var fallback = Main.Host.Config.Lighting.HardwareMetric ?? FallbackHardwareMetric;
+        if (!Main.EffectiveLightingSummary.IsUniformHardwareMetric)
+        {
+            return fallback;
+        }
+
+        var devices = Main.Devices;
+        HardwareMetricSettings? first = null;
+        for (var i = 0; i < devices.Count; i++)
+        {
+            var d = devices[i];
+            if (!d.Enabled || string.IsNullOrWhiteSpace(d.Address))
+            {
+                continue;
+            }
+
+            var current = d.EffectiveLighting.HardwareMetric ?? fallback;
+            if (first is null)
+            {
+                first = current;
+            }
+            else if (current.Metric != first.Metric)
+            {
+                return fallback;
+            }
+        }
+
+        return first ?? fallback;
+    }
+
+    private void RefreshHardwareTelemetryVisuals()
+    {
+        var telemetry = Main.Host.Telemetry;
+        var hw = ResolveEffectiveHardwareMetric();
+        var active = hw.Metric;
+
+        for (var i = 0; i < QuickHardwareMetrics.Count; i++)
+        {
+            var pill = QuickHardwareMetrics[i];
+            var supported = telemetry.IsMetricSupported(pill.Metric);
+            pill.IsAvailable = supported;
+            pill.IsSelected = pill.Metric == active;
+            var nextToolTip = supported
+                ? _supportedHardwareToolTips[i]
+                : telemetry.GetUnavailableReason(pill.Metric) ?? _unavailableHardwareToolTips[i];
+            if (!string.Equals(pill.ToolTip, nextToolTip, StringComparison.Ordinal))
+            {
+                pill.ToolTip = nextToolTip;
+            }
+        }
+
+        var rawReading = _latestTelemetry.GetValue(active);
+        var hasValidReading = rawReading is double validVal && double.IsFinite(validVal);
+        var readingForRamp = hasValidReading ? rawReading!.Value : hw.LowThreshold;
+        var normalized = HardwareMetricRenderer.NormalizeReading(readingForRamp, hw.LowThreshold, hw.HighThreshold);
+        var stops = hw.ColorRamp is { Count: > 0 } ramp
+            ? CollectionsMarshal.AsSpan(ramp)
+            : FallbackHardwareRamp.AsSpan();
+        var rgb = LightingGradients.SampleSrgb(stops, normalized);
+        if (_lastHardwareSwatchRgb != rgb)
+        {
+            _lastHardwareSwatchRgb = rgb;
+            HardwareLiveSwatchBrush = new ImmutableSolidColorBrush(Color.FromRgb(rgb.R, rgb.G, rgb.B));
+        }
+
+        var activeSupported = telemetry.IsMetricSupported(active);
+        var readingForCache = hasValidReading ? rawReading!.Value : double.NaN;
+        if (_lastHardwareMetric != active
+            || !_lastHardwareReading.Equals(readingForCache)
+            || _lastHardwareSupported != activeSupported)
+        {
+            _lastHardwareMetric = active;
+            _lastHardwareReading = readingForCache;
+            _lastHardwareSupported = activeSupported;
+
+            var nextDisplayName = HardwareMetricSettings.GetDisplayName(active);
+            if (!string.Equals(_hardwareMetricDisplayName, nextDisplayName, StringComparison.Ordinal))
+            {
+                _hardwareMetricDisplayName = nextDisplayName;
+                OnPropertyChanged(nameof(HardwareMetricDisplayName));
+            }
+
+            var nextValueText = hasValidReading
+                ? HardwareMetricSettings.FormatValue(active, readingForCache)
+                : "—";
+            if (!string.Equals(_hardwareLiveValueText, nextValueText, StringComparison.Ordinal))
+            {
+                _hardwareLiveValueText = nextValueText;
+                OnPropertyChanged(nameof(HardwareLiveValueText));
+            }
+
+            if (_isHardwareSensorLive != hasValidReading)
+            {
+                _isHardwareSensorLive = hasValidReading;
+                OnPropertyChanged(nameof(IsHardwareSensorLive));
+            }
+
+            var nextStatusText = hasValidReading
+                ? "Live"
+                : activeSupported ? "Waiting…" : "Unavailable";
+            if (!string.Equals(_hardwareLiveStatusText, nextStatusText, StringComparison.Ordinal))
+            {
+                _hardwareLiveStatusText = nextStatusText;
+                OnPropertyChanged(nameof(HardwareLiveStatusText));
+            }
+        }
+    }
+
+    private static string GetCompactHardwarePillLabel(HardwareMetricKind metric) =>
+        metric switch
+        {
+            HardwareMetricKind.GpuTemperature => "GPU temp",
+            HardwareMetricKind.GpuLoad => "GPU load",
+            HardwareMetricKind.CpuLoad => "CPU load",
+            HardwareMetricKind.VramUsage => "VRAM",
+            HardwareMetricKind.RamUsage => "RAM",
+            _ => HardwareMetricSettings.GetShortName(metric),
+        };
+
+    private static IReadOnlyList<CoreGradientStop> EffectiveGradientStops(LightingSettings lighting) =>
         lighting.GradientStops is { Count: >= LightingSettings.MinGradientStops } stops
             ? stops
             : FallbackGradientStops;
 
-    private static bool GradientStopsEqual(IReadOnlyList<GradientStop> a, GradientStop[] b)
+    private static bool GradientStopsEqual(IReadOnlyList<CoreGradientStop> a, CoreGradientStop[] b)
     {
         if (a.Count != b.Length)
         {

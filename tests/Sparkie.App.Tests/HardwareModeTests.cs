@@ -154,6 +154,62 @@ public sealed class HardwareModeTests
     }
 
     [AvaloniaFact]
+    public async Task HardwareMode_LiveSyncOverlay_Headlines_And_LightCardOverrideMenu_ReportHardwareTelemetry()
+    {
+        var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);
+        telemetry.Publish(new HardwareTelemetrySnapshot(
+            GpuTemperatureC: 64.0,
+            GpuLoadPercent: 72.0,
+            CpuLoadPercent: 34.0,
+            VramUsagePercent: 64.0,
+            RamUsagePercent: 51.0,
+            TimestampUtc: DateTimeOffset.UtcNow,
+            GpuTemperatureSource: "NVIDIA NVML"));
+
+        await using var ui = UiHarness.Create(UiTests.DemoConfig(), telemetryProvider: telemetry);
+        ui.ShowPage(AppPage.Ambient);
+
+        var vm = ui.Main.AmbientPage;
+        vm.IsHardwareMode = true;
+        await vm.ToggleAmbientCommand.ExecuteAsync(null);
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => ui.Main.IsSyncing && ui.Main.SyncHeadline == "Ambient · 3 lights tracking GPU Temperature", Timeout),
+            $"SyncHeadline: {ui.Main.SyncHeadline}");
+        Assert.Equal("Ambient · 3 lights tracking GPU Temperature", ui.Main.TrayHeadline);
+        Assert.Equal(
+            "Your lights are tracking GPU Temperature. Switch to live sync to follow your screen.",
+            ui.Main.AmbientPreviewOverlayText);
+
+        // Switch to Live sync page and verify the overlay renders Hardware Telemetry text.
+        ui.ShowPage(AppPage.Sync);
+        UiHarness.Pump();
+        Assert.Contains(ui.Main.AmbientPreviewOverlayText, ui.VisibleTexts());
+        ui.Screenshot("sync-hardware-overlay");
+
+        // Switch all lights back to ScreenSync, then assign Hardware override to one light via LightCardControl's MenuFlyout.
+        await ui.Main.SetLightingModeAsync(LightingMode.ScreenSync, startIfStopped: false, clearOverrides: true);
+        UiHarness.Pump();
+
+        var firstCard = ui.Window.GetVisualDescendants().OfType<Sparkie.App.Controls.LightCardControl>().First();
+        var targetDevice = Assert.IsType<DeviceViewModel>(firstCard.DataContext);
+        var modePill = firstCard.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("modePill"));
+        var flyout = Assert.IsType<MenuFlyout>(modePill.Flyout);
+        flyout.ShowAt(modePill);
+        UiHarness.Pump();
+
+        var hardwareItem = flyout.Items.OfType<MenuItem>().Single(mi => Equals(mi.Header, "Hardware"));
+        Assert.Equal(LightingMode.HardwareMetric, hardwareItem.CommandParameter);
+        hardwareItem.Command!.Execute(hardwareItem.CommandParameter);
+        flyout.Hide();
+        UiHarness.Pump();
+
+        Assert.Equal(LightingMode.HardwareMetric, targetDevice.EffectiveLightingMode);
+        Assert.True(targetDevice.HasLightingOverride);
+        Assert.Equal("GPU Temp", targetDevice.LightingModeBadge);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
     public async Task HardwareMode_InactiveWindowPageOrTab_SkipsTelemetryUpdates_AndRefreshesOnReentry()
     {
         var telemetry = new FakeHardwareTelemetryProvider(gpuTempSupported: true);

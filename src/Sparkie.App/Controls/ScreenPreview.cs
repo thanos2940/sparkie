@@ -32,7 +32,12 @@ public readonly record struct PreviewLightingState(
     ImmutableArray<CoreGradientStop> GradientStops = default,
     bool GradientSpatial = true,
     float GradientAngleDegrees = 0f,
-    Rgb HardwarePreviewColor = default)
+    HardwareDisplayStyle HardwareDisplayStyle = HardwareDisplayStyle.LevelGauge,
+    double HardwareReading = double.NaN,
+    double HardwareLowThreshold = 40.0,
+    double HardwareHighThreshold = 85.0,
+    ImmutableArray<CoreGradientStop> HardwareColorRamp = default,
+    bool HardwareCriticalPulse = true)
 {
     public bool Equals(PreviewLightingState other) =>
         Mode == other.Mode
@@ -43,8 +48,13 @@ public readonly record struct PreviewLightingState(
         && DirectionDegrees.Equals(other.DirectionDegrees)
         && GradientSpatial == other.GradientSpatial
         && GradientAngleDegrees.Equals(other.GradientAngleDegrees)
-        && HardwarePreviewColor == other.HardwarePreviewColor
-        && GradientStopsEqual(GradientStops, other.GradientStops);
+        && GradientStopsEqual(GradientStops, other.GradientStops)
+        && HardwareDisplayStyle == other.HardwareDisplayStyle
+        && HardwareReading.Equals(other.HardwareReading)
+        && HardwareLowThreshold.Equals(other.HardwareLowThreshold)
+        && HardwareHighThreshold.Equals(other.HardwareHighThreshold)
+        && HardwareCriticalPulse == other.HardwareCriticalPulse
+        && GradientStopsEqual(HardwareColorRamp, other.HardwareColorRamp);
 
     public override int GetHashCode()
     {
@@ -57,22 +67,32 @@ public readonly record struct PreviewLightingState(
         hash.Add(DirectionDegrees);
         hash.Add(GradientSpatial);
         hash.Add(GradientAngleDegrees);
-        hash.Add(HardwarePreviewColor);
 
-        if (GradientStops.IsDefaultOrEmpty)
+        AddStopsHash(ref hash, GradientStops);
+        hash.Add(HardwareDisplayStyle);
+        hash.Add(HardwareReading);
+        hash.Add(HardwareLowThreshold);
+        hash.Add(HardwareHighThreshold);
+        hash.Add(HardwareCriticalPulse);
+        AddStopsHash(ref hash, HardwareColorRamp);
+
+        return hash.ToHashCode();
+    }
+
+    private static void AddStopsHash(ref HashCode hash, ImmutableArray<CoreGradientStop> stops)
+    {
+        if (stops.IsDefaultOrEmpty)
         {
             hash.Add(0);
         }
         else
         {
-            hash.Add(GradientStops.Length);
-            for (var i = 0; i < GradientStops.Length; i++)
+            hash.Add(stops.Length);
+            for (var i = 0; i < stops.Length; i++)
             {
-                hash.Add(GradientStops[i]);
+                hash.Add(stops[i]);
             }
         }
-
-        return hash.ToHashCode();
     }
 
     private static bool GradientStopsEqual(ImmutableArray<CoreGradientStop> left, ImmutableArray<CoreGradientStop> right)

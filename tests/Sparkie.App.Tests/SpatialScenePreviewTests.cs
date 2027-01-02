@@ -656,6 +656,201 @@ public sealed class SpatialScenePreviewTests
         }
     }
 
+    [Fact]
+    public void PreviewLightingState_equality_and_hashcode_compare_hardware_metric_fields()
+    {
+        var rampA = ImmutableArray.Create(
+            new CoreGradientStop(0.0, new Rgb(26, 189, 255)),
+            new CoreGradientStop(1.0, new Rgb(239, 68, 68)));
+        var rampB = ImmutableArray.Create(
+            new CoreGradientStop(0.0, new Rgb(26, 189, 255)),
+            new CoreGradientStop(1.0, new Rgb(239, 68, 68)));
+
+        var stateA = new PreviewLightingState(
+            LightingMode.HardwareMetric,
+            new Rgb(255, 168, 92),
+            "aurora",
+            0.85f,
+            true,
+            0f,
+            HardwareDisplayStyle: HardwareDisplayStyle.WholeLight,
+            HardwareReading: 64.0,
+            HardwareLowThreshold: 40.0,
+            HardwareHighThreshold: 85.0,
+            HardwareColorRamp: rampA,
+            HardwareCriticalPulse: true);
+        var stateB = new PreviewLightingState(
+            LightingMode.HardwareMetric,
+            new Rgb(255, 168, 92),
+            "aurora",
+            0.85f,
+            true,
+            0f,
+            HardwareDisplayStyle: HardwareDisplayStyle.WholeLight,
+            HardwareReading: 64.0,
+            HardwareLowThreshold: 40.0,
+            HardwareHighThreshold: 85.0,
+            HardwareColorRamp: rampB,
+            HardwareCriticalPulse: true);
+
+        Assert.Equal(stateA, stateB);
+        Assert.Equal(stateA.GetHashCode(), stateB.GetHashCode());
+
+        var nanA = stateA with { HardwareReading = double.NaN };
+        var nanB = stateB with { HardwareReading = double.NaN };
+        Assert.Equal(nanA, nanB);
+        Assert.Equal(nanA.GetHashCode(), nanB.GetHashCode());
+
+        Assert.NotEqual(stateA, stateA with { HardwareDisplayStyle = HardwareDisplayStyle.LevelGauge });
+        Assert.NotEqual(stateA, stateA with { HardwareReading = 75.0 });
+        Assert.NotEqual(stateA, stateA with { HardwareLowThreshold = 30.0 });
+        Assert.NotEqual(stateA, stateA with { HardwareHighThreshold = 95.0 });
+        Assert.NotEqual(stateA, stateA with { HardwareCriticalPulse = false });
+        Assert.NotEqual(stateA, stateA with
+        {
+            HardwareColorRamp = ImmutableArray.Create(
+                new CoreGradientStop(0.0, new Rgb(0, 255, 0)),
+                new CoreGradientStop(1.0, new Rgb(239, 68, 68))),
+        });
+    }
+
+    [AvaloniaFact]
+    public void Non_targeted_hardware_metric_layers_render_ramp_colors_in_physical_and_zone_fallback_when_live_colors_absent()
+    {
+        var targeted = new DeviceConfig { Id = "targeted", Name = "Left Bar", Sku = "H6056", SegmentCount = 6 };
+        var physicalOther = new DeviceConfig { Id = "other-phys", Name = "Desk Strip", Sku = "H619A", SegmentCount = 8 };
+
+        var thermalRamp = ImmutableArray.Create(
+            new CoreGradientStop(0.0, new Rgb(26, 189, 255)),
+            new CoreGradientStop(1.0, new Rgb(239, 68, 68)));
+
+        var targetedLayer = new PreviewLayer(
+            targeted.Id,
+            targeted.Name,
+            LayoutBuilder.ResolveVisualZones(targeted),
+            Colors: null,
+            Enabled: true,
+            RoomTransform: new RoomTransform(0.18, 0.5, 1.0, 0),
+            PhysicalLayout: DeviceGeometryBuilder.Build(targeted),
+            LightingState: new PreviewLightingState(LightingMode.Scene, new Rgb(255, 255, 255), "aurora", 0.85f, true, 0f));
+
+        var physicalCoolLayer = new PreviewLayer(
+            physicalOther.Id,
+            physicalOther.Name,
+            LayoutBuilder.ResolveVisualZones(physicalOther),
+            Colors: null,
+            Enabled: true,
+            RoomTransform: new RoomTransform(0.82, 0.5, 1.0, 0),
+            PhysicalLayout: DeviceGeometryBuilder.Build(physicalOther),
+            LightingState: new PreviewLightingState(
+                LightingMode.HardwareMetric,
+                new Rgb(255, 255, 255),
+                "aurora",
+                1.0f,
+                true,
+                0f,
+                HardwareDisplayStyle: HardwareDisplayStyle.WholeLight,
+                HardwareReading: 40.0,
+                HardwareLowThreshold: 40.0,
+                HardwareHighThreshold: 85.0,
+                HardwareColorRamp: thermalRamp,
+                HardwareCriticalPulse: false));
+
+        var physicalIdleLayer = physicalCoolLayer with { LightingState = null };
+        var physicalHotLayer = physicalCoolLayer with
+        {
+            LightingState = physicalCoolLayer.LightingState!.Value with { HardwareReading = 85.0 },
+        };
+
+        RectN?[] fallbackZones =
+        [
+            new RectN(0.65, 0.25, 0.12, 0.15),
+            new RectN(0.78, 0.45, 0.12, 0.15),
+            new RectN(0.65, 0.65, 0.12, 0.15),
+            new RectN(0.78, 0.75, 0.12, 0.15),
+        ];
+
+        var zoneCoolLayer = new PreviewLayer(
+            "other-zone",
+            "Zone Strip",
+            fallbackZones,
+            Colors: null,
+            Enabled: true,
+            RoomTransform: null,
+            PhysicalLayout: null,
+            LightingState: new PreviewLightingState(
+                LightingMode.HardwareMetric,
+                new Rgb(255, 255, 255),
+                "aurora",
+                1.0f,
+                true,
+                0f,
+                HardwareDisplayStyle: HardwareDisplayStyle.WholeLight,
+                HardwareReading: 40.0,
+                HardwareLowThreshold: 40.0,
+                HardwareHighThreshold: 85.0,
+                HardwareColorRamp: thermalRamp,
+                HardwareCriticalPulse: false));
+
+        var zoneIdleLayer = zoneCoolLayer with { LightingState = null };
+        var zoneHotLayer = zoneCoolLayer with
+        {
+            LightingState = zoneCoolLayer.LightingState!.Value with { HardwareReading = 85.0 },
+        };
+
+        var preview = new SpatialScenePreview
+        {
+            Width = 480,
+            Height = 220,
+            HighlightIds = ["targeted"],
+            SceneId = "aurora",
+            SpatialScenes = false,
+            BrightnessPercent = 100,
+            IsActive = false,
+        };
+
+        var window = new Window { Width = 520, Height = 260, Content = preview };
+        try
+        {
+            window.Show();
+            UiHarness.Pump();
+
+            // Physical fallback verification.
+            preview.Layers = [targetedLayer, physicalIdleLayer];
+            var physIdlePixels = RenderPixels(preview, 480, 220);
+
+            preview.Layers = [targetedLayer, physicalCoolLayer];
+            var physCoolPixels = RenderPixels(preview, 480, 220);
+
+            preview.Layers = [targetedLayer, physicalHotLayer];
+            var physHotPixels = RenderPixels(preview, 480, 220);
+
+            var physCoolVsIdle = SumRgbDiff(physIdlePixels, physCoolPixels, 480, 250, 470, 20, 200);
+            var physCoolVsHot = SumRgbDiff(physCoolPixels, physHotPixels, 480, 250, 470, 20, 200);
+            Assert.True(physCoolVsIdle > 500, $"Expected physical non-targeted HardwareMetric layer to differ from idle grey, got diff={physCoolVsIdle}.");
+            Assert.True(physCoolVsHot > 500, $"Expected physical non-targeted HardwareMetric reading to change rendered colours, got diff={physCoolVsHot}.");
+
+            // Zone fallback verification.
+            preview.Layers = [targetedLayer, zoneIdleLayer];
+            var zoneIdlePixels = RenderPixels(preview, 480, 220);
+
+            preview.Layers = [targetedLayer, zoneCoolLayer];
+            var zoneCoolPixels = RenderPixels(preview, 480, 220);
+
+            preview.Layers = [targetedLayer, zoneHotLayer];
+            var zoneHotPixels = RenderPixels(preview, 480, 220);
+
+            var zoneCoolVsIdle = SumRgbDiff(zoneIdlePixels, zoneCoolPixels, 480, 250, 470, 20, 200);
+            var zoneCoolVsHot = SumRgbDiff(zoneCoolPixels, zoneHotPixels, 480, 250, 470, 20, 200);
+            Assert.True(zoneCoolVsIdle > 200, $"Expected zone fallback HardwareMetric layer to differ from idle grey, got diff={zoneCoolVsIdle}.");
+            Assert.True(zoneCoolVsHot > 200, $"Expected zone fallback HardwareMetric reading to change rendered colours, got diff={zoneCoolVsHot}.");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     private static byte[] RenderPixels(SpatialScenePreview preview, int width, int height)
     {
         using var bitmap = new RenderTargetBitmap(new PixelSize(width, height), new Avalonia.Vector(96, 96));

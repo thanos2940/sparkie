@@ -618,14 +618,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         LightingMode.Scene => "Your lights are playing an ambient scene. Switch to live sync to follow your screen.",
         LightingMode.Gradient => "Your lights are showing a static gradient. Switch to live sync to follow your screen.",
         LightingMode.DeviceScene => "Your lights are playing their own scene. Switch to live sync to follow your screen.",
-        LightingMode.HardwareMetric => $"Your lights are showing {DescribeActiveHardwareMetric()}. Switch to live sync to follow your screen.",
+        LightingMode.HardwareMetric => $"Your lights are tracking {GetActiveHardwareMetricDisplayName()}. Switch to live sync to follow your screen.",
         _ => "Your lights are showing a solid colour. Switch to live sync to follow your screen.",
     };
 
     /// <summary>The sensor the active lights show, which per-light overrides can make a different one than the shared setting.</summary>
-    private string DescribeActiveHardwareMetric()
+    private string GetActiveHardwareMetricDisplayName()
     {
-        HardwareMetricKind? shown = null;
+        HardwareMetricKind? commonMetric = null;
         foreach (var device in Devices)
         {
             if (!device.Enabled || device.IsSessionPoweredOff || !device.HasAddress || device.EffectiveLightingMode != LightingMode.HardwareMetric)
@@ -634,15 +634,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             }
 
             var metric = (device.EffectiveLighting.HardwareMetric ?? new HardwareMetricSettings()).Metric;
-            if (shown is { } other && other != metric)
+            if (commonMetric is { } other && other != metric)
             {
                 return "hardware sensors";
             }
 
-            shown = metric;
+            commonMetric = metric;
         }
 
-        return HardwareMetricSettings.GetDisplayName(shown ?? (Host.Config.Lighting.HardwareMetric ?? new HardwareMetricSettings()).Metric);
+        return HardwareMetricSettings.GetDisplayName(commonMetric ?? (Host.Config.Lighting.HardwareMetric ?? new HardwareMetricSettings()).Metric);
     }
 
     /// <summary>Software brightness for the active mode: ambient brightness during ambient-only lighting, screen sync brightness otherwise.</summary>
@@ -4685,8 +4685,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
                 var firstMetric = (firstEffective.HardwareMetric ?? new HardwareMetricSettings()).Metric;
                 var sameMetric = active.All(d => (d.EffectiveLighting.HardwareMetric ?? new HardwareMetricSettings()).Metric == firstMetric);
                 SyncHeadline = sameMetric
-                    ? $"Ambient · {running} {(running == 1 ? "light" : "lights")} showing {HardwareMetricSettings.GetDisplayName(firstMetric)}"
-                    : $"Ambient · {running} {(running == 1 ? "light" : "lights")} showing hardware sensors";
+                    ? $"Ambient · {running} {(running == 1 ? "light" : "lights")} tracking {HardwareMetricSettings.GetDisplayName(firstMetric)}"
+                    : $"Ambient · {running} {(running == 1 ? "light" : "lights")} tracking hardware sensors";
             }
             else
             {
@@ -4704,6 +4704,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         }
 
         OnPropertyChanged(nameof(LightingMode));
+        OnPropertyChanged(nameof(AmbientPreviewOverlayText));
         if (!IsSyncing)
         {
             RebuildLayers();
@@ -4814,18 +4815,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     private PreviewLightingState CreatePreviewLightingState(LightingSettings lighting)
     {
-        var hwColor = default(Rgb);
-        if (lighting.Mode == LightingMode.HardwareMetric)
-        {
-            var hw = lighting.HardwareMetric ?? new HardwareMetricSettings();
-            var stops = LightingSettings.NormalizeGradientStops(hw.ColorRamp);
-            var reading = Host.Telemetry.Current.GetValue(hw.Metric);
-            var normalized = reading is double v && double.IsFinite(v)
-                ? HardwareMetricRenderer.NormalizeReading(v, hw.LowThreshold, hw.HighThreshold)
-                : 0.5;
-            hwColor = LightingGradients.SampleSrgb(stops.ToArray(), normalized);
-        }
-
+        var hw = lighting.HardwareMetric ?? new HardwareMetricSettings();
+        var liveReading = Host.Telemetry.Current.GetValue(hw.Metric) is double reading && double.IsFinite(reading)
+            ? reading
+            : double.NaN;
         return new PreviewLightingState(
             lighting.Mode,
             lighting.SolidColor,
@@ -4836,7 +4829,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             ImmutableArray.CreateRange(LightingSettings.NormalizeGradientStops(lighting.GradientStops)),
             lighting.GradientSpatial,
             (float)lighting.GradientAngleDegrees,
-            hwColor);
+            hw.DisplayStyle,
+            liveReading,
+            hw.LowThreshold,
+            hw.HighThreshold,
+            ImmutableArray.CreateRange(LightingSettings.NormalizeGradientStops(hw.ColorRamp)),
+            hw.CriticalPulse);
     }
 
     private LogDiagnosticSnapshot CreateLogDiagnostics()

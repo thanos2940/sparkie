@@ -229,7 +229,7 @@
                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsHardwareMode}"
                        AutomationProperties.Name="Hardware"
-                       ToolTip.Tip="Show live CPU, GPU, or memory status on your lights">
+                       ToolTip.Tip="Map live CPU, GPU, VRAM, or RAM telemetry to your lights">
             <StackPanel Spacing="3" HorizontalAlignment="Center">
               <PathIcon Width="14" Height="14" HorizontalAlignment="Center" Data="{StaticResource IconHardware}" />
               <TextBlock Text="Hardware" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" />
@@ -371,37 +371,89 @@
           </Button>
         </StackPanel>
 
-        <Border x:Name="TrayHardwareSummaryPanel"
-                Background="{StaticResource SubtleFill2Brush}"
-                BorderBrush="{StaticResource CardBorderBrush}"
-                BorderThickness="1"
-                CornerRadius="10"
-                Padding="10,8"
-                IsVisible="{Binding IsHardwareMode}">
-          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-            <Border Width="22" Height="22" CornerRadius="6"
-                    Background="{Binding HardwareSummaryBrush}"
-                    BorderBrush="{StaticResource ControlBorderBrush}"
-                    BorderThickness="1"
-                    VerticalAlignment="Center" />
-            <TextBlock x:Name="TrayHardwareSummaryText"
-                       Grid.Column="1"
-                       Text="{Binding HardwareSummaryText}"
-                       FontSize="12"
-                       FontWeight="Medium"
-                       TextTrimming="CharacterEllipsis"
-                       VerticalAlignment="Center" />
-            <Button Grid.Column="2" Classes="link" VerticalAlignment="Center"
-                    Command="{Binding OpenAmbientCommand}"
-                    CommandParameter="{x:Static lighting:LightingMode.HardwareMetric}"
-                    ToolTip.Tip="Open Hardware telemetry settings in Sparkie">
-              <StackPanel Orientation="Horizontal" Spacing="4">
-                <TextBlock Text="Edit in Sparkie" FontSize="12" VerticalAlignment="Center" />
-                <PathIcon Width="11" Height="11" Data="{StaticResource IconArrowRight}" />
-              </StackPanel>
-            </Button>
-          </Grid>
-        </Border>
+        <StackPanel x:Name="TrayHardwarePanel" Spacing="8" IsVisible="{Binding IsHardwareMode}">
+          <Border Background="{StaticResource SubtleFill2Brush}"
+                  BorderBrush="{StaticResource CardBorderBrush}"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Padding="10">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <Border x:Name="TrayHardwareLiveSwatch"
+                        Width="36" Height="36" CornerRadius="8"
+                        Background="{Binding HardwareLiveSwatchBrush}"
+                        BorderBrush="{StaticResource ControlBorderBrush}"
+                        BorderThickness="1"
+                        VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                    <TextBlock x:Name="TrayHardwareMetricNameText"
+                               Classes="caption"
+                               Text="{Binding HardwareMetricDisplayName}"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                    <Border Grid.Column="1"
+                            Background="{StaticResource AccentFillBrush}"
+                            CornerRadius="4"
+                            Padding="6,2"
+                            VerticalAlignment="Center">
+                      <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Border Width="6" Height="6" CornerRadius="3"
+                                Background="{StaticResource AccentBrush}"
+                                IsVisible="{Binding IsHardwareSensorLive}"
+                                VerticalAlignment="Center" />
+                        <TextBlock x:Name="TrayHardwareLiveStatusText"
+                                   Text="{Binding HardwareLiveStatusText}"
+                                   FontSize="11" FontWeight="Medium"
+                                   Foreground="{StaticResource AccentTextBrush}"
+                                   VerticalAlignment="Center" />
+                      </StackPanel>
+                    </Border>
+                  </Grid>
+                  <TextBlock x:Name="TrayHardwareLiveValueText"
+                             Text="{Binding HardwareLiveValueText}"
+                             FontSize="20" FontWeight="SemiBold"
+                             Foreground="{StaticResource TextBrush}" />
+                </StackPanel>
+              </Grid>
+
+              <ItemsControl x:Name="TrayHardwareMetricsList" ItemsSource="{Binding QuickHardwareMetrics}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:HardwareMetricOptionViewModel">
+                    <Button Classes="trayPill"
+                            Padding="10,4"
+                            MinHeight="26"
+                            HorizontalAlignment="Left"
+                            Classes.selected="{Binding IsSelected}"
+                            IsEnabled="{Binding IsAvailable}"
+                            Command="{Binding SelectCommand}"
+                            ToolTip.Tip="{Binding ToolTip}"
+                            AutomationProperties.Name="{Binding DisplayName}">
+                      <TextBlock Text="{Binding PillText}" FontSize="11" FontWeight="Medium" />
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <Button x:Name="TrayMoreHardwareControlsButton"
+                      Classes="link"
+                      HorizontalAlignment="Right"
+                      Command="{Binding OpenAmbientCommand}"
+                      CommandParameter="{x:Static lighting:LightingMode.HardwareMetric}"
+                      ToolTip.Tip="Open the Ambient page to adjust thresholds, colour ramp, and critical pulse">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <TextBlock Text="More hardware controls" FontSize="12" VerticalAlignment="Center" />
+                  <PathIcon Width="12" Height="12" Data="{StaticResource IconArrowRight}" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
+          </Border>
+        </StackPanel>
 
         <Border x:Name="TrayDeviceSceneSummaryPanel"
                 Background="{StaticResource SubtleFill2Brush}"
