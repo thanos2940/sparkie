@@ -422,7 +422,7 @@ public sealed class Batch3PolishTests
 
         await settings.ImportSettingsCommand.ExecuteAsync(null);
         await settings.ConfirmImportSettingsCommand.ExecuteAsync(null);
-        AssertPlain(settings.ConfigTransferStatus, "config.json.bak");
+        AssertPlain(settings.ConfigTransferStatus, Path.GetFileName(ui.Host.LatestBackupConfigPath!));
 
         await settings.RestoreBackupSettingsCommand.ExecuteAsync(null);
         await settings.ConfirmImportSettingsCommand.ExecuteAsync(null);

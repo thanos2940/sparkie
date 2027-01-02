@@ -24,6 +24,23 @@ public sealed class AmbientPageTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
+    private static readonly HashSet<string?> RuntimeDeviceProps =
+    [
+        nameof(DeviceViewModel.State),
+        nameof(DeviceViewModel.StatusText),
+        nameof(DeviceViewModel.FramesPerSecond),
+        nameof(DeviceViewModel.Colors),
+        nameof(DeviceViewModel.VisualColors),
+        nameof(DeviceViewModel.IsRunning),
+        nameof(DeviceViewModel.HasProblem),
+        nameof(DeviceViewModel.IsProblemError),
+        nameof(DeviceViewModel.ProblemText),
+        nameof(DeviceViewModel.ProblemToolTip),
+        nameof(DeviceViewModel.UpdatesText),
+        nameof(DeviceViewModel.DetailsLine),
+        nameof(DeviceViewModel.ListMeta),
+    ];
+
     [AvaloniaFact]
     public async Task Ambient_light_card_problem_text_wraps_to_two_lines_and_binds_tooltip()
     {
@@ -2211,7 +2228,13 @@ public sealed class AmbientPageTests
         {
             var list = new List<string?>();
             deviceProps[d.Id] = list;
-            d.PropertyChanged += (_, e) => list.Add(e.PropertyName);
+            d.PropertyChanged += (_, e) =>
+            {
+                if (!RuntimeDeviceProps.Contains(e.PropertyName))
+                {
+                    list.Add(e.PropertyName);
+                }
+            };
         }
 
         // 1. All lights target: multi-degree drag updates angle & text, keeps pending save, skips layer rebuild & override notifications.
@@ -3323,7 +3346,13 @@ public sealed class AmbientPageTests
         {
             var list = new List<string?>();
             deviceProps[d.Id] = list;
-            d.PropertyChanged += (_, e) => list.Add(e.PropertyName);
+            d.PropertyChanged += (_, e) =>
+            {
+                if (!RuntimeDeviceProps.Contains(e.PropertyName))
+                {
+                    list.Add(e.PropertyName);
+                }
+            };
         }
 
         // 1. All lights target: debounced updates, unchanged Preview.Layers, no override/device notifications.

@@ -1722,6 +1722,7 @@ public class ColorScienceUpgradeTests
     }
 }
 
+[Collection("CpuBenchmarks")]
 public class ColorPipelineDeduplicationTests
 {
     private static readonly DeviceColorAdjust TestAdjust = new(

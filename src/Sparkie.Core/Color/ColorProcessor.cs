@@ -234,6 +234,7 @@ public sealed class ColorProcessor
         ReadOnlySpan<int> groupLeaders = default)
         => ProcessLinear(linearInput, output, settings, adjust, dtSeconds, SceneMetrics.None, spatialDither, groupLeaders);
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void ProcessLinear(
         ReadOnlySpan<Vector3> linearInput,
         Span<Rgb> output,
@@ -592,6 +593,11 @@ public sealed class ColorProcessor
         var floorLinThreshold = effectiveFloor > 0f ? (float)Srgb.ToLinearUnit(effectiveFloor) + 1e-6f : 0f;
 
         var allowSegmentSnap = !scene.HasFrameMetrics || scene.Moved > 0.25f;
+        var eyeComfortDamping = settings.EyeComfortDamping;
+        var hasBlendDecay = blend && dt > 0f && float.IsFinite(blendOmega) && blendOmega > 0f;
+        var blendDecayLUp = hasBlendDecay ? MathF.Exp(-(eyeComfortDamping ? 0.72f * blendOmega : blendOmega) * dt) : 0f;
+        var blendDecayLDown = hasBlendDecay ? MathF.Exp(-(eyeComfortDamping ? 0.80f * blendOmega : blendOmega) * dt) : 0f;
+        var blendDecayAb = hasBlendDecay ? MathF.Exp(-(eyeComfortDamping ? 1.25f * blendOmega : blendOmega) * dt) : 0f;
 
         return new FrameParams(
             effectiveGamma,
@@ -626,9 +632,14 @@ public sealed class ColorProcessor
             floorLinThreshold,
             isCut,
             allowSegmentSnap,
-            sceneCutBoost > 0f);
+            sceneCutBoost > 0f,
+            eyeComfortDamping,
+            blendDecayLUp,
+            blendDecayLDown,
+            blendDecayAb);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Vector3 ComputeTarget(Vector3 linearColor, bool allowLinearBlend, in FrameParams p, out bool targetIsLinear)
     {
         var lin = Vector3.Clamp(linearColor, Vector3.Zero, Vector3.One);
@@ -706,6 +717,7 @@ public sealed class ColorProcessor
         return Vector3.Clamp(target, Vector3.Zero, Vector3.One);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private Vector3 StepChannel(int i, Vector3 target, bool targetIsLinear, ColorSettings settings, in FrameParams p, out bool snapped, out bool blendArrived)
     {
         snapped = false;
@@ -727,7 +739,7 @@ public sealed class ColorProcessor
 
         if (p.Blend)
         {
-            return BlendStep(i, target, targetIsLinear, p.Deadband, p.Dt, p.BlendLeak, p.BlendOmega, settings.EyeComfortDamping, p.IsCut && p.HasSceneCutBoost, out blendArrived);
+            return BlendStep(i, target, targetIsLinear, in p, out blendArrived);
         }
 
         var delta = target - _state[i];
@@ -863,13 +875,17 @@ public sealed class ColorProcessor
         float FloorLinThreshold,
         bool IsCut,
         bool AllowSegmentSnap,
-        bool HasSceneCutBoost);
+        bool HasSceneCutBoost,
+        bool EyeComfortDamping,
+        float BlendDecayLUp,
+        float BlendDecayLDown,
+        float BlendDecayAb);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float GoldenDitherOffset(int segmentIndex)
     {
         var raw = (segmentIndex + 0.5f) * GoldenRatioConjugate;
-        return (raw - MathF.Floor(raw)) - 0.5f;
+        return (raw - (int)raw) - 0.5f;
     }
 
     /// <summary>
@@ -1003,18 +1019,21 @@ public sealed class ColorProcessor
     /// Fades to/from black and partial dims stay strictly on the exact hue ray regardless of EyeComfortDamping,
     /// while cross-hue glides repair chroma cancellation via rho = |ab| / C without angular discontinuities.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private Vector3 BlendStep(
         int i,
         Vector3 target,
         bool targetIsLinear,
-        float deadband,
-        float dt,
-        float blendLeak,
-        float omega,
-        bool eyeComfortDamping,
-        bool cutTriggered,
+        in FrameParams p,
         out bool arrived)
     {
+        var deadband = p.Deadband;
+        var dt = p.Dt;
+        var blendLeak = p.BlendLeak;
+        var omega = p.BlendOmega;
+        var eyeComfortDamping = p.EyeComfortDamping;
+        var cutTriggered = p.IsCut && p.HasSceneCutBoost;
+
         var targetLab = targetIsLinear ? OkLab.FromLinear(target) : OkLab.FromSrgb(target);
         if (!_hasLab[i])
         {
@@ -1078,24 +1097,39 @@ public sealed class ColorProcessor
         var targetC = MathF.Sqrt((committedLab.Y * committedLab.Y) + (committedLab.Z * committedLab.Z));
 
         float omegaL;
+        float decayL;
         float omegaAb;
+        float decayAb;
         if (eyeComfortDamping && float.IsFinite(omega))
         {
             var deltaL = committedLab.X - s.L;
-            omegaL = deltaL >= 0f ? 0.72f * omega : 0.80f * omega;
             if (deltaL > 0.35f)
             {
                 // Gentle flash/slew softening on large upward luminance spikes.
                 var flashFactor = Math.Clamp(1f - ((deltaL - 0.35f) * 0.35f), 0.85f, 1f);
-                omegaL *= flashFactor;
+                omegaL = 0.72f * omega * flashFactor;
+                decayL = dt > 0f && omegaL > 0f ? MathF.Exp(-omegaL * dt) : 0f;
+            }
+            else if (deltaL >= 0f)
+            {
+                omegaL = 0.72f * omega;
+                decayL = p.BlendDecayLUp;
+            }
+            else
+            {
+                omegaL = 0.80f * omega;
+                decayL = p.BlendDecayLDown;
             }
 
             omegaAb = 1.25f * omega;
+            decayAb = p.BlendDecayAb;
         }
         else
         {
             omegaL = omega;
+            decayL = p.BlendDecayLUp;
             omegaAb = omega;
+            decayAb = p.BlendDecayAb;
         }
 
         if (!(dt > 0f) || !float.IsFinite(omegaL) || omegaL <= 0f)
@@ -1105,7 +1139,6 @@ public sealed class ColorProcessor
         }
         else
         {
-            var decayL = MathF.Exp(-omegaL * dt);
             SpringGuarded(ref s.L, ref s.VL, committedLab.X, omegaL, decayL, dt);
         }
 
@@ -1119,7 +1152,6 @@ public sealed class ColorProcessor
         }
         else
         {
-            var decayAb = MathF.Exp(-omegaAb * dt);
             SpringGuarded(ref s.Lc, ref s.VLc, committedLab.X, omegaAb, decayAb, dt);
             SpringGuarded(ref s.A, ref s.VA, committedLab.Y, omegaAb, decayAb, dt);
             SpringGuarded(ref s.B, ref s.VB, committedLab.Z, omegaAb, decayAb, dt);
@@ -1221,6 +1253,7 @@ public sealed class ColorProcessor
     /// optionally wrapping segment <c>0</c> with segment <c>count - 1</c> for closed four-sided TV perimeters.
     /// Allocation-free up to 256 segments.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void SpatialBlend(Span<Vector3> linearColors, int start, int count, float strength, bool closedLoop)
     {
         if (count < 2 || start < 0 || start + count > linearColors.Length)
@@ -1288,6 +1321,7 @@ public sealed class ColorProcessor
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void SpatialBlendLab(Span<Vector3> labs, Span<Vector3> src, float w, bool closedLoop)
     {
         var n = labs.Length;
@@ -1395,6 +1429,7 @@ public sealed class ColorProcessor
         return c;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Vector3 CorrectLinearToLinear(
         Vector3 linearRgb,
         double blackScale,
@@ -1429,6 +1464,7 @@ public sealed class ColorProcessor
         return rgb;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Vector3 ApplyBlackLiftAndSaturationLinear(
         Vector3 linearRgb,
         double blackScale,
@@ -1444,7 +1480,7 @@ public sealed class ColorProcessor
             var v = MathF.Max(rgb.X, MathF.Max(rgb.Y, rgb.Z));
             if (v > 1e-6f)
             {
-                var l = MathF.Cbrt(v);
+                var l = OkLab.FastCbrt(v);
                 var g = 1f + (darkLiftStrength * SmoothStep(0.06f, 0.22f, l) * (1f - SmoothStep(0.35f, 0.75f, l)));
                 var g3 = g * g * g;
                 rgb *= g3;
@@ -1503,6 +1539,7 @@ public sealed class ColorProcessor
         return rgb;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static Vector3 ApplyToneSrgb(Vector3 linearRgb, float gamma, bool hasGamma, float boost, float rbExponent)
     {
         // Encode back to sRGB unit space for tone shaping (gamma + relative brightness) before hardware white balance.
@@ -1523,7 +1560,7 @@ public sealed class ColorProcessor
                 // while scaling RGB uniformly preserves exact hue and saturation.
                 var t = Math.Clamp(srgbPre / RelativeBrightnessKnee, 0f, 1f);
                 var rolloff = t * t * (3f - (2f * t));
-                var vVivid = MathF.Pow(srgbPre, rbExponent);
+                var vVivid = FastPowUnit(srgbPre, rbExponent);
                 var vTarget = curMax + (boost * rolloff * (MathF.Max(vVivid, curMax) - curMax));
                 var gain = vTarget / curMax;
                 if (curMax * gain > 1f)
@@ -1543,6 +1580,36 @@ public sealed class ColorProcessor
     {
         var t = Math.Clamp((x - e0) / (e1 - e0), 0f, 1f);
         return t * t * (3f - (2f * t));
+    }
+
+    /// <summary>Fast inline x^p for x in (0, 1] and p &gt; 0 (max error &lt; 8e-5, ~0.02 LSB, zero libm calls).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float FastPowUnit(float x, float p)
+    {
+        if (x >= 1f)
+        {
+            return 1f;
+        }
+
+        if (x <= 1e-12f)
+        {
+            return 0f;
+        }
+
+        var bits = BitConverter.SingleToUInt32Bits(x);
+        var e = (int)((bits >> 23) & 0xFFu) - 127;
+        var m = BitConverter.UInt32BitsToSingle((bits & 0x007FFFFFu) | 0x3F800000u);
+        var log2X = e + (-2.4983531f + (m * (4.0292114f + (m * (-2.0783352f + (m * (0.6260322f - (0.0784407f * m))))))));
+        var y = p * log2X;
+        var k = (int)MathF.Floor(y);
+        if (k < -126)
+        {
+            return 0f;
+        }
+
+        var f = y - k;
+        var pow2F = 0.9999003f + (f * (0.6963248f + (f * (0.2246932f + (0.0789673f * f)))));
+        return pow2F * BitConverter.UInt32BitsToSingle((uint)(k + 127) << 23);
     }
 
     private static Vector3 FromLinearUnit3(Vector3 linear) => new(

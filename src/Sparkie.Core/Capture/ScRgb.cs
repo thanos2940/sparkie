@@ -30,6 +30,7 @@ public static class ScRgb
     /// Converts RGBA half-float pixels to BGRA bytes using AVX2 SIMD when supported (8 pixels/iteration) with scalar
     /// fallback. <paramref name="sdrWhite"/> is SDR white in scRGB units (nits / 80).
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void ToBgra(ReadOnlySpan<Half> rgba, Span<byte> bgra, float sdrWhite)
     {
         var invWhite = 1f / Math.Max(sdrWhite, 0.01f);
@@ -132,69 +133,119 @@ public static class ScRgb
         return Math.Clamp(v, -MaxFiniteScRgb, MaxFiniteScRgb);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static int ToBgraAvx2(ReadOnlySpan<Half> rgba, Span<byte> bgra, int pixels, float invWhite)
     {
         var count8 = pixels & ~7;
         var vInvWhite = Vector256.Create(invWhite);
+        var vHalfScaleInvWhite = Vector256.Create(BitConverter.UInt32BitsToSingle(0x77800000u) * invWhite);
         var vZero = Vector256<float>.Zero;
         var vOne = Vector256.Create(1f);
         var vKnee = Vector256.Create(ShoulderKnee);
-        var vSpan = Vector256.Create(ShoulderSpan);
+        var vOneMinus2Knee = Vector256.Create(1f - (2f * ShoulderKnee));
         var vSpanSq = Vector256.Create(ShoulderSpanSq);
         var vThree = Vector256.Create(3f);
         var vInv18 = Vector256.Create(1f / 18f);
         var v255 = Vector256.Create(255f);
         var vHalf = Vector256.Create(0.5f);
         var vAlphaMask = Vector256.Create(0xFF000000u);
-        var vMask16 = Vector256.Create(0xFFFFUL);
+        var vMask16 = Vector256.Create(0xFFFFu);
+        var vMaxFastHalf = Vector256.Create(0x57D0); // Half(125.0f) = 0x57D0
+        var vMinFastHalf = Vector256.Create(0x0400); // smallest positive normal Half
 
         ref var srcBytes = ref Unsafe.As<Half, byte>(ref MemoryMarshal.GetReference(rgba));
         ref var dstBytes = ref MemoryMarshal.GetReference(bgra);
 
         for (var i = 0; i < count8; i += 8)
         {
-            // Load 8 RGBA16F pixels (64 bytes) as two 4-pixel Vector256<ulong> vectors.
-            var p0 = Unsafe.ReadUnaligned<Vector256<ulong>>(ref Unsafe.Add(ref srcBytes, i * 8));
-            var p1 = Unsafe.ReadUnaligned<Vector256<ulong>>(ref Unsafe.Add(ref srcBytes, (i + 4) * 8));
+            // Load 8 RGBA16F pixels (64 bytes) and deinterleave RG/BA dwords via two vshufps instructions.
+            // Lane order is [0, 1, 4, 5, 2, 3, 6, 7], restored with a single vpermq before storing.
+            var q0 = Unsafe.ReadUnaligned<Vector256<float>>(ref Unsafe.Add(ref srcBytes, i * 8));
+            var q1 = Unsafe.ReadUnaligned<Vector256<float>>(ref Unsafe.Add(ref srcBytes, (i + 4) * 8));
 
-            var hR = Vector256.Narrow(p0 & vMask16, p1 & vMask16);
-            var hG = Vector256.Narrow((p0 >>> 16) & vMask16, (p1 >>> 16) & vMask16);
-            var hB = Vector256.Narrow((p0 >>> 32) & vMask16, (p1 >>> 32) & vMask16);
+            var rg = Avx.Shuffle(q0, q1, 0x88).AsUInt32();
+            var ba = Avx.Shuffle(q0, q1, 0xDD).AsUInt32();
 
-            var r = HalfToFloatAvx2(hR) * vInvWhite;
-            var g = HalfToFloatAvx2(hG) * vInvWhite;
-            var b = HalfToFloatAvx2(hB) * vInvWhite;
+            var hR = rg & vMask16;
+            var hG = rg >>> 16;
+            var hB = ba & vMask16;
 
-            var p = Vector256.Max(r, Vector256.Max(g, b));
-            var posMask = Vector256.GreaterThan(p, vZero);
+            // Fast path when all 24 half-floats are positive normal and <= 125.0f:
+            // decode is exact with a single shift + multiply, and wide-gamut min-shift is a no-op.
+            var iR = hR.AsInt32();
+            var iG = hG.AsInt32();
+            var iB = hB.AsInt32();
+            var maxH = Vector256.Max(iR, Vector256.Max(iG, iB));
+            var minH = Vector256.Min(iR, Vector256.Min(iG, iB));
+            var specialMask = Vector256.GreaterThan(maxH, vMaxFastHalf) | Vector256.LessThan(minH, vMinFastHalf);
 
-            // Peak-preserving wide-gamut min-shift.
-            var m = Vector256.Min(vZero, Vector256.Min(r, Vector256.Min(g, b)));
-            var denomGamut = Vector256.ConditionalSelect(posMask, p - m, vOne);
-            var kGamut = Vector256.ConditionalSelect(posMask, p / denomGamut, vZero);
-            var nr = (r - m) * kGamut;
-            var ng = (g - m) * kGamut;
-            var nb = (b - m) * kGamut;
+            Vector256<float> nr, ng, nb, p;
+            if (Avx.TestZ(specialMask, specialMask))
+            {
+                nr = (hR << 13).AsSingle() * vHalfScaleInvWhite;
+                ng = (hG << 13).AsSingle() * vHalfScaleInvWhite;
+                nb = (hB << 13).AsSingle() * vHalfScaleInvWhite;
+                p = Vector256.Max(nr, Vector256.Max(ng, nb));
+            }
+            else
+            {
+                var r = HalfToFloatAvx2(hR) * vInvWhite;
+                var g = HalfToFloatAvx2(hG) * vInvWhite;
+                var b = HalfToFloatAvx2(hB) * vInvWhite;
+
+                p = Vector256.Max(r, Vector256.Max(g, b));
+                var posMask = Vector256.GreaterThan(p, vZero);
+
+                // Peak-preserving wide-gamut min-shift.
+                var m = Vector256.Min(vZero, Vector256.Min(r, Vector256.Min(g, b)));
+                var denomGamut = Vector256.ConditionalSelect(posMask, p - m, vOne);
+                var kGamut = Vector256.ConditionalSelect(posMask, p * Avx.Reciprocal(denomGamut), vZero);
+                nr = (r - m) * kGamut;
+                ng = (g - m) * kGamut;
+                nb = (b - m) * kGamut;
+            }
 
             // C1 shoulder + specular white mix for lanes where p > ShoulderKnee.
             var hiMask = Vector256.GreaterThan(p, vKnee);
-            var safeP = Vector256.Max(p, vKnee);
-            var f = vOne - (vSpanSq / (safeP - vKnee + vSpan));
-            var q = Vector256.Max(vZero, safeP - vThree) * vInv18;
-            var q2 = q * q;
-            var white = q2 / (vOne + q2);
-            var scale = f * (vOne - white) / safeP;
-            var lift = f * white;
+            Vector256<float> outR, outG, outB;
+            if (Avx.TestZ(hiMask, hiMask))
+            {
+                outR = nr;
+                outG = ng;
+                outB = nb;
+            }
+            else
+            {
+                var safeP = Vector256.Max(p, vKnee);
+                var f = vOne - (vSpanSq * Avx.Reciprocal(safeP + vOneMinus2Knee));
+                var specMask = Vector256.GreaterThan(safeP, vThree);
+                if (Avx.TestZ(specMask, specMask))
+                {
+                    var scale = f * Avx.Reciprocal(safeP);
+                    outR = Vector256.ConditionalSelect(hiMask, nr * scale, nr);
+                    outG = Vector256.ConditionalSelect(hiMask, ng * scale, ng);
+                    outB = Vector256.ConditionalSelect(hiMask, nb * scale, nb);
+                }
+                else
+                {
+                    var q = Vector256.Max(vZero, safeP - vThree) * vInv18;
+                    var q2 = q * q;
+                    var white = q2 * Avx.Reciprocal(vOne + q2);
+                    var scale = f * (vOne - white) * Avx.Reciprocal(safeP);
+                    var lift = f * white;
 
-            var outR = Vector256.ConditionalSelect(hiMask, (nr * scale) + lift, nr);
-            var outG = Vector256.ConditionalSelect(hiMask, (ng * scale) + lift, ng);
-            var outB = Vector256.ConditionalSelect(hiMask, (nb * scale) + lift, nb);
+                    outR = Vector256.ConditionalSelect(hiMask, (nr * scale) + lift, nr);
+                    outG = Vector256.ConditionalSelect(hiMask, (ng * scale) + lift, ng);
+                    outB = Vector256.ConditionalSelect(hiMask, (nb * scale) + lift, nb);
+                }
+            }
 
             var sR = LinearToSrgbByteAvx2(outR, vZero, vOne, v255, vHalf);
             var sG = LinearToSrgbByteAvx2(outG, vZero, vOne, v255, vHalf);
             var sB = LinearToSrgbByteAvx2(outB, vZero, vOne, v255, vHalf);
 
             var packed = sB | (sG << 8) | (sR << 16) | vAlphaMask;
+            packed = Avx2.Permute4x64(packed.AsUInt64(), 0b11_01_10_00).AsUInt32();
             Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstBytes, i * 4), packed);
         }
 
@@ -205,8 +256,8 @@ public static class ScRgb
     private static Vector256<float> HalfToFloatAvx2(Vector256<uint> h)
     {
         var abs = h & Vector256.Create(0x7FFFu);
-        // Flush subnormals (< 0.005 nit) to 0.
-        abs &= Vector256.GreaterThan(abs, Vector256.Create(0x03FFu));
+        // Flush subnormals (< 0.005 nit) to 0; abs <= 0x7FFF so signed int32 compare uses a single vpcmpgtd.
+        abs &= Vector256.GreaterThan(abs.AsInt32(), Vector256.Create(0x03FF)).AsUInt32();
         // Exponent bias shift (+112) decodes normals exactly, +Inf -> 65536f, NaN -> >65536f.
         var f = (abs << 13).AsSingle() * Vector256.Create(0x77800000u).AsSingle();
         // Zero out NaN (> 65536f).
@@ -228,19 +279,31 @@ public static class ScRgb
         Vector256<float> v255,
         Vector256<float> vHalf)
     {
-        var x = Vector256.Clamp(linear, vZero, vOne);
-        var s1 = Vector256.Sqrt(x);
-        var s2 = Vector256.Sqrt(s1);
-        var s3 = Vector256.Sqrt(s2);
-        var hi = (Vector256.Create(0.585122381f) * s1)
-               + (Vector256.Create(0.783140355f) * s2)
-               - (Vector256.Create(0.368262736f) * s3);
-        var lo = Vector256.Create(12.92f) * x;
-        var srgb = Vector256.ConditionalSelect(
+        var x = Vector256.Min(linear, vOne);
+        var xSafe = Vector256.Max(x, Vector256.Create(1e-10f));
+        // u = rsqrt(rsqrt(x)) = x^(1/4); Chebyshev quadratic for 255*(1.055*u^(5/3) - 0.055) + 0.5 (< 0.61 LSB, <= 1 LSB vs scalar).
+        var u = Avx.ReciprocalSqrt(Avx.ReciprocalSqrt(xSafe));
+        Vector256<float> hi;
+        Vector256<float> lo;
+        if (Fma.IsSupported)
+        {
+            hi = Fma.MultiplyAdd(u,
+                 Fma.MultiplyAdd(u, Vector256.Create(177.453789f), Vector256.Create(102.361865f)),
+                 Vector256.Create(-23.931738f));
+            lo = Fma.MultiplyAdd(Vector256.Create(12.92f * 255f), Vector256.Max(x, vZero), vHalf);
+        }
+        else
+        {
+            hi = (((Vector256.Create(177.453789f) * u) + Vector256.Create(102.361865f)) * u)
+                 + Vector256.Create(-23.931738f);
+            lo = (Vector256.Create(12.92f * 255f) * Vector256.Max(x, vZero)) + vHalf;
+        }
+
+        var srgb255 = Vector256.ConditionalSelect(
             Vector256.LessThanOrEqual(x, Vector256.Create(0.0031308f)),
             lo,
             hi);
-        srgb = Vector256.Clamp(srgb, vZero, vOne);
-        return Vector256.ConvertToInt32((srgb * v255) + vHalf).AsUInt32();
+        srgb255 = Vector256.Min(srgb255, v255);
+        return Vector256.ConvertToInt32(srgb255).AsUInt32();
     }
 }

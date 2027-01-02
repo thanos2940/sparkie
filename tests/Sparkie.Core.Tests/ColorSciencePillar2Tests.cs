@@ -16,6 +16,7 @@ using Xunit;
 
 namespace Sparkie.Core.Tests;
 
+[Collection("CpuBenchmarks")]
 public class ColorSciencePillar2Tests(ITestOutputHelper output)
 {
     private static ScreenFrame BuildSplitRatio(int w, int h, double leftFraction, Rgb left, Rgb right, long seq = 1)

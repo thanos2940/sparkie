@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace Sparkie.Core.Color;
 
 /// <summary>
@@ -36,6 +39,7 @@ public static class Srgb
     }
 
     /// <summary>Converts a unit sRGB float value (0..1, or above 1 for >1 gain) to linear light.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float ToLinearUnit(float srgb)
     {
         if (!(srgb > 0f))
@@ -45,7 +49,7 @@ public static class Srgb
 
         if (srgb <= ToLinearMin)
         {
-            return srgb / 12.92f;
+            return srgb * (1f / 12.92f);
         }
 
         if (srgb >= 1f)
@@ -60,9 +64,9 @@ public static class Srgb
             return 1f;
         }
 
-        var lut = ToLinearUnitLut;
-        var lo = lut[idx];
-        return lo + ((lut[idx + 1] - lo) * (pos - idx));
+        ref var lutRef = ref MemoryMarshal.GetArrayDataReference(ToLinearUnitLut);
+        var lo = Unsafe.Add(ref lutRef, idx);
+        return lo + ((Unsafe.Add(ref lutRef, idx + 1) - lo) * (pos - idx));
     }
 
     /// <summary>Converts a linear-light value (clamped to 0..1) to a unit sRGB value (0..1).</summary>
@@ -82,6 +86,7 @@ public static class Srgb
     }
 
     /// <summary>Converts a linear-light float value (clamped to 0..1) to a unit sRGB value (0..1).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float FromLinearUnit(float linear)
     {
         if (!(linear > 0f))
@@ -113,9 +118,9 @@ public static class Srgb
             return 1f;
         }
 
-        var lut = FromLinearUnitLut;
-        var lo = lut[idx];
-        return lo + ((lut[idx + 1] - lo) * (pos - idx));
+        ref var lutRef = ref MemoryMarshal.GetArrayDataReference(FromLinearUnitLut);
+        var lo = Unsafe.Add(ref lutRef, idx);
+        return lo + ((Unsafe.Add(ref lutRef, idx + 1) - lo) * (pos - idx));
     }
 
     /// <summary>Encodes linear light (clamped to 0..1) as an 8-bit sRGB value.</summary>

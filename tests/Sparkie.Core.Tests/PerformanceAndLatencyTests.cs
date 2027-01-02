@@ -20,6 +20,7 @@ using Xunit;
 
 namespace Sparkie.Core.Tests;
 
+[Collection("CpuBenchmarks")]
 public class PerformanceAndLatencyTests(ITestOutputHelper output)
 {
     [Fact]

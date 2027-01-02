@@ -36,7 +36,10 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     private CaptureBackendKind _savedDisplayBackend;
     private bool _isUpdatingTargetKind;
     private ColorSettings? _colorResetSnapshot;
-    private string? _pendingImportPath;
+    private AppConfig? _stagedImportConfig;
+    private string? _stagedImportFileName;
+    private AppConfig? _lastImportUndoSnapshot;
+    private string? _lastImportedFileName;
     private bool _showRestoreInStatusBanner;
     private SyncPresetKind _lastNotifiedPreset;
     private float _lastNonZeroSceneAdaptation = ColorSettings.DefaultSceneAdaptation;
@@ -84,11 +87,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasConfigTransferStatus))]
+    [NotifyPropertyChangedFor(nameof(ShowPlainConfigTransferStatus))]
     [NotifyPropertyChangedFor(nameof(ShowStatusRestoreButton))]
     [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
     public partial string? ConfigTransferStatus { get; private set; }
 
     public bool HasConfigTransferStatus => !string.IsNullOrWhiteSpace(ConfigTransferStatus);
+
+    public bool ShowPlainConfigTransferStatus => HasConfigTransferStatus && !CanUndoImport;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasConfigTransferError))]
@@ -98,12 +104,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasPendingTransfer))]
+    [NotifyPropertyChangedFor(nameof(ShowImportUndoBanner))]
+    [NotifyPropertyChangedFor(nameof(ShowBannerRestoreButton))]
+    [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
     public partial bool HasPendingImport { get; private set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasPendingTransfer))]
     [NotifyPropertyChangedFor(nameof(PendingTransferConfirmText))]
     [NotifyPropertyChangedFor(nameof(PendingTransferBackupNote))]
+    [NotifyPropertyChangedFor(nameof(ShowImportUndoBanner))]
+    [NotifyPropertyChangedFor(nameof(ShowBannerRestoreButton))]
     [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
     public partial bool HasPendingRestore { get; private set; }
 
@@ -112,11 +123,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     public string PendingTransferConfirmText => HasPendingRestore ? "Restore settings" : "Replace settings";
 
     public string PendingTransferBackupNote => HasPendingRestore
-        ? "Your current settings will be saved to config.json.bak so you can switch back."
-        : "Your current settings will be backed up to config.json.bak before applying.";
+        ? "Your current settings will be saved to backup so you can switch back."
+        : "Your current setup will be saved to a timestamped backup and can be undone in one click.";
 
     [ObservableProperty]
-    public partial string? PendingImportTitle { get; private set; }
+    public partial string PendingImportTitle { get; private set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string PendingImportCurrentSummary { get; private set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string PendingImportIncomingSummary { get; private set; } = string.Empty;
 
     [ObservableProperty]
     public partial string? PendingImportLightsSummary { get; private set; }
@@ -125,13 +142,29 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     public partial string? PendingImportCaptureSummary { get; private set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowImportUndoBanner))]
+    [NotifyPropertyChangedFor(nameof(ShowBannerRestoreButton))]
+    [NotifyPropertyChangedFor(nameof(ShowPlainConfigTransferStatus))]
+    [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
+    public partial bool CanUndoImport { get; private set; }
+
+    public bool ShowImportUndoBanner => CanUndoImport && !HasPendingTransfer;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowStatusRestoreButton))]
+    [NotifyPropertyChangedFor(nameof(ShowBannerRestoreButton))]
     [NotifyPropertyChangedFor(nameof(ShowActionBarRestoreButton))]
     public partial bool CanRestoreBackup { get; private set; }
 
     public bool ShowStatusRestoreButton => CanRestoreBackup && HasConfigTransferStatus && _showRestoreInStatusBanner;
 
-    public bool ShowActionBarRestoreButton => CanRestoreBackup && !ShowStatusRestoreButton && !HasPendingRestore;
+    public bool ShowBannerRestoreButton => ShowStatusRestoreButton && !ShowImportUndoBanner;
+
+    public bool ShowActionBarRestoreButton => CanRestoreBackup && !ShowImportUndoBanner && !ShowStatusRestoreButton && !HasPendingRestore;
+
+    public IAsyncRelayCommand ConfirmImportSettingsCommand => ConfirmImportCommand;
+
+    public IRelayCommand CancelPendingImportCommand => CancelImportCommand;
 
     /// <summary>Injectable file-picker delegate for Export settings (wired to Avalonia StorageProvider by the view, or stubbed in tests).</summary>
     internal Func<Task<string?>>? PickExportPathAsync { get; set; }
@@ -1420,8 +1453,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void DismissConfigTransferStatus()
     {
+        ClearImportUndo();
         _showRestoreInStatusBanner = false;
         ConfigTransferStatus = null;
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowBannerRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
     }
 
     [RelayCommand]
@@ -1468,6 +1505,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         });
         if (exported)
         {
+            ClearImportUndo();
             _showRestoreInStatusBanner = false;
             ConfigTransferError = null;
             ConfigTransferStatus = $"Settings exported to {Path.GetFileName(destinationPath)}.";
@@ -1487,12 +1525,15 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private async Task ImportSettingsAsync()
     {
+        ClearPendingTransfer();
+
         if (PickImportPathAsync is null)
         {
-            ClearPendingTransfer();
+            ClearImportUndo();
             _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = "File picker is unavailable.";
+            await RefreshBackupAvailabilityAsync();
             return;
         }
 
@@ -1503,11 +1544,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
-            ClearPendingTransfer();
+            ClearImportUndo();
             _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = "Couldn't open the file dialog. Open the log for details.";
             _main.Host.Log.Warn("Settings", ConfigTransferError, ex);
+            await RefreshBackupAvailabilityAsync();
             return;
         }
 
@@ -1516,67 +1558,15 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        var (loaded, previewConfig, error) = await Task.Run(() =>
+        var (loaded, candidate, error) = await Task.Run(() =>
         {
             var ok = ConfigStore.TryLoadForImport(sourcePath, out var cfg, out var err);
             return (ok, cfg, err);
         });
-        if (!loaded || previewConfig is null)
+        if (!loaded || candidate is null)
         {
             _main.Host.Log.Warn("Settings", $"Couldn't read settings from {sourcePath}: {error}");
-            ClearPendingTransfer();
-            _showRestoreInStatusBanner = false;
-            ConfigTransferStatus = null;
-            ConfigTransferError = error;
-            return;
-        }
-
-        ClearPendingTransfer();
-        _pendingImportPath = sourcePath;
-        PendingImportTitle = $"Replace current settings with {Path.GetFileName(sourcePath)}?";
-        PendingImportLightsSummary = BuildLightsSummary(Config, previewConfig);
-        PendingImportCaptureSummary = BuildCaptureSummary(Config, previewConfig);
-        HasPendingImport = true;
-        _showRestoreInStatusBanner = false;
-        ConfigTransferError = null;
-        ConfigTransferStatus = null;
-        await RefreshBackupAvailabilityAsync();
-    }
-
-    [RelayCommand]
-    private void CancelPendingImport()
-    {
-        ClearPendingTransfer();
-    }
-
-    [RelayCommand]
-    private async Task ConfirmImportSettingsAsync()
-    {
-        if (HasPendingRestore)
-        {
-            await ExecuteRestoreBackupAsync();
-            return;
-        }
-
-        var sourcePath = _pendingImportPath;
-        ClearPendingTransfer();
-        if (string.IsNullOrWhiteSpace(sourcePath))
-        {
-            return;
-        }
-
-        if (_main.HasPendingSave)
-        {
-            await _main.FlushSaveAsync();
-        }
-
-        var (imported, backupPath, error) = await Task.Run(() =>
-        {
-            var ok = _main.Host.ImportConfig(sourcePath, out var bak, out var err);
-            return (ok, bak, err);
-        });
-        if (!imported)
-        {
+            ClearImportUndo();
             _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = error;
@@ -1584,25 +1574,129 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        var fileName = Path.GetFileName(sourcePath);
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            fileName = "selected file";
+        }
+
+        _stagedImportConfig = candidate;
+        _stagedImportFileName = fileName;
+        PendingImportTitle = $"Replace current settings with {fileName}?";
+        PendingImportCurrentSummary = $"Current: {FormatConfigSummary(_main.Host.Config)}";
+        PendingImportIncomingSummary = $"Incoming: {FormatConfigSummary(candidate)}";
+        PendingImportLightsSummary = BuildLightsSummary(Config, candidate);
+        PendingImportCaptureSummary = BuildCaptureSummary(Config, candidate);
+        _showRestoreInStatusBanner = false;
+        ConfigTransferError = null;
+        ConfigTransferStatus = null;
+        HasPendingImport = true;
+        await RefreshBackupAvailabilityAsync();
+    }
+
+    [RelayCommand]
+    private async Task ConfirmImportAsync()
+    {
+        if (HasPendingRestore)
+        {
+            await ExecuteRestoreBackupAsync();
+            return;
+        }
+
+        if (_stagedImportConfig is null)
+        {
+            return;
+        }
+
+        var stagedConfig = _stagedImportConfig;
+        var fileName = _stagedImportFileName ?? "selected file";
+
+        if (_main.HasPendingSave)
+        {
+            await _main.FlushSaveAsync();
+        }
+
+        var previousSnapshot = _main.Host.Config.Clone();
+        var (imported, backupPath, error) = await Task.Run(() =>
+        {
+            var ok = _main.Host.ImportConfig(stagedConfig, fileName, out var bak, out var err);
+            return (ok, bak, err);
+        });
+        if (!imported)
+        {
+            _showRestoreInStatusBanner = false;
+            ConfigTransferError = error;
+            await RefreshBackupAvailabilityAsync();
+            return;
+        }
+
+        ClearPendingTransfer();
         await _main.ReloadFromHostConfigAsync();
+
+        _lastImportUndoSnapshot = previousSnapshot;
+        _lastImportedFileName = fileName;
         ConfigTransferError = null;
         _showRestoreInStatusBanner = backupPath is not null;
         await RefreshBackupAvailabilityAsync();
         ConfigTransferStatus = backupPath is not null
-            ? $"Settings imported from {Path.GetFileName(sourcePath)}. Previous settings backed up to {Path.GetFileName(backupPath)}."
-            : $"Settings imported from {Path.GetFileName(sourcePath)}.";
+            ? $"Imported settings from {fileName}. Your previous settings were saved to {Path.GetFileName(backupPath)}."
+            : $"Imported settings from {fileName}.";
+        CanUndoImport = true;
         OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowBannerRestoreButton));
         OnPropertyChanged(nameof(ShowActionBarRestoreButton));
     }
+
+    [RelayCommand]
+    private void CancelImport() => ClearPendingTransfer();
+
+    [RelayCommand]
+    private async Task UndoImportAsync()
+    {
+        if (_lastImportUndoSnapshot is null)
+        {
+            return;
+        }
+
+        var snapshot = _lastImportUndoSnapshot;
+        var undoneFile = _lastImportedFileName;
+        var (restored, error) = await Task.Run(() =>
+        {
+            var ok = _main.Host.RestoreConfig(snapshot, out var err);
+            return (ok, err);
+        });
+        if (!restored)
+        {
+            ConfigTransferError = error;
+            return;
+        }
+
+        ClearPendingTransfer();
+        ClearImportUndo();
+        _showRestoreInStatusBanner = false;
+        await _main.ReloadFromHostConfigAsync();
+
+        ConfigTransferError = null;
+        await RefreshBackupAvailabilityAsync();
+        ConfigTransferStatus = string.IsNullOrWhiteSpace(undoneFile)
+            ? "Restored your previous settings."
+            : $"Restored your previous settings (undid {undoneFile}).";
+        OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowBannerRestoreButton));
+        OnPropertyChanged(nameof(ShowActionBarRestoreButton));
+    }
+
+    [RelayCommand]
+    private void DismissImportUndo() => DismissConfigTransferStatus();
 
     [RelayCommand]
     private async Task RestoreBackupSettingsAsync()
     {
         ClearPendingTransfer();
-        var backupPath = _main.Host.BackupConfigPath;
+        var backupPath = _main.Host.LatestBackupConfigPath;
         var (loaded, previewConfig, error) = await Task.Run(() =>
         {
-            if (!File.Exists(backupPath))
+            if (backupPath is null || !File.Exists(backupPath))
             {
                 return (false, (AppConfig?)null, "No previous settings backup was found.");
             }
@@ -1612,9 +1706,9 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
                 ? (true, cfg, (string?)null)
                 : (false, (AppConfig?)null, $"Previous settings backup is invalid: {err}");
         });
-        if (!loaded || previewConfig is null)
+        if (!loaded || previewConfig is null || backupPath is null)
         {
-            _main.Host.Log.Warn("Settings", $"Couldn't read settings from {backupPath}: {error}");
+            _main.Host.Log.Warn("Settings", $"Couldn't read settings from {backupPath ?? _main.Host.BackupConfigPath}: {error}");
             _showRestoreInStatusBanner = false;
             ConfigTransferStatus = null;
             ConfigTransferError = error;
@@ -1623,6 +1717,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
         }
 
         PendingImportTitle = $"Restore previous settings from {Path.GetFileName(backupPath)}?";
+        PendingImportCurrentSummary = $"Current: {FormatConfigSummary(_main.Host.Config)}";
+        PendingImportIncomingSummary = $"Incoming: {FormatConfigSummary(previewConfig)}";
         PendingImportLightsSummary = BuildLightsSummary(Config, previewConfig);
         PendingImportCaptureSummary = BuildCaptureSummary(Config, previewConfig);
         HasPendingRestore = true;
@@ -1655,13 +1751,40 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        ClearImportUndo();
+        _showRestoreInStatusBanner = false;
         await _main.ReloadFromHostConfigAsync();
         ConfigTransferError = null;
-        _showRestoreInStatusBanner = false;
         await RefreshBackupAvailabilityAsync();
-        ConfigTransferStatus = $"Previous settings restored from {Path.GetFileName(_main.Host.BackupConfigPath)}.";
+        ConfigTransferStatus = "Previous settings restored from backup.";
         OnPropertyChanged(nameof(ShowStatusRestoreButton));
+        OnPropertyChanged(nameof(ShowBannerRestoreButton));
         OnPropertyChanged(nameof(ShowActionBarRestoreButton));
+    }
+
+    private void ClearImportUndo()
+    {
+        _lastImportUndoSnapshot = null;
+        _lastImportedFileName = null;
+        CanUndoImport = false;
+    }
+
+    private static string FormatConfigSummary(AppConfig config)
+    {
+        var lightCount = config.Devices.Count;
+        var roomCount = config.Devices
+            .Select(static d => (d.Room ?? string.Empty).Trim())
+            .Where(static r => r.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count();
+
+        var lightsLabel = lightCount == 1 ? "1 light" : $"{lightCount} lights";
+        var roomsLabel = roomCount == 1 ? "1 room" : $"{roomCount} rooms";
+        var captureLabel = config.Capture.TargetKind == CaptureTargetKind.Window
+            ? "Window capture"
+            : "Display capture";
+
+        return $"{lightsLabel}, {roomsLabel}, {captureLabel} ({config.Capture.TargetFps} FPS)";
     }
 
     public void ReloadFromConfig()
@@ -1697,10 +1820,13 @@ public sealed partial class SettingsPageViewModel : ViewModelBase, IDisposable
 
     private void ClearPendingTransfer()
     {
-        _pendingImportPath = null;
+        _stagedImportConfig = null;
+        _stagedImportFileName = null;
         HasPendingImport = false;
         HasPendingRestore = false;
-        PendingImportTitle = null;
+        PendingImportTitle = string.Empty;
+        PendingImportCurrentSummary = string.Empty;
+        PendingImportIncomingSummary = string.Empty;
         PendingImportLightsSummary = null;
         PendingImportCaptureSummary = null;
     }

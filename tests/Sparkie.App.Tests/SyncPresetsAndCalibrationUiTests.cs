@@ -1568,7 +1568,10 @@ public sealed class SyncPresetsAndCalibrationUiTests
         await cal.GoToStepAsync(2);
         UiHarness.Pump();
 
-        Assert.True(await UiHarness.WaitUntilAsync(() => !ui.Light.RazerFrames.IsEmpty, Timeout));
+        Assert.True(await UiHarness.WaitUntilAsync(
+            () => !ui.Light.RazerFrames.IsEmpty && device.State == Sparkie.Core.Devices.OutputState.Running,
+            Timeout));
+        UiHarness.Pump();
 
         // Simulate hardware error with a valid address: stop the live calibration output first so its status timer
         // cannot overwrite the simulated Unavailable state during UiHarness.Pump(), then verify Retry recovers.
