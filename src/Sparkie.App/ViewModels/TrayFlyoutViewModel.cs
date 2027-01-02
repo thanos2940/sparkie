@@ -154,6 +154,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 parts.Add($"{summary.DeviceSceneCount} on Device scenes");
             }
 
+            if (summary.SegmentPaintCount > 0)
+            {
+                parts.Add($"{summary.SegmentPaintCount} on Paint segments");
+            }
+
             return string.Join(" · ", parts);
         }
     }
@@ -220,6 +225,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     /// <summary>Every light plays its own firmware scene. Scenes are picked on the Ambient page, so this has no mode tile.</summary>
     public bool IsDeviceSceneMode => Main.EffectiveLightingSummary.IsUniformDeviceScene;
+
+    /// <summary>Every light shows custom painted segments. Segments are painted on the Ambient page.</summary>
+    public bool IsSegmentPaintMode => Main.EffectiveLightingSummary.IsUniformSegmentPaint;
+
+    public string SegmentPaintSummaryText { get; } = "Paint segments · custom per-segment colours";
 
     public string DeviceSceneSummaryText
     {
@@ -511,6 +521,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             LightingMode.Gradient => "Gradient",
             LightingMode.Scene => "Scenes",
             LightingMode.HardwareMetric => "Hardware",
+            LightingMode.SegmentPaint => "Paint segments",
             _ => "Live sync",
         };
         var snapshot = Main.CaptureOverridesSnapshot(
@@ -723,6 +734,8 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsHardwareMode));
         OnPropertyChanged(nameof(IsDeviceSceneMode));
         OnPropertyChanged(nameof(DeviceSceneSummaryText));
+        OnPropertyChanged(nameof(IsSegmentPaintMode));
+        OnPropertyChanged(nameof(SegmentPaintSummaryText));
         OnPropertyChanged(nameof(ShowBrightness));
         OnPropertyChanged(nameof(HardwareSummaryBrush));
         OnPropertyChanged(nameof(HardwareSummaryText));

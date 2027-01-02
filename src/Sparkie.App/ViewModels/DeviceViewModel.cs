@@ -86,6 +86,7 @@ public sealed partial class DeviceViewModel : ViewModelBase
         LightingMode.Scene => LightingScenes.Find(EffectiveLighting.SceneId).Name,
         LightingMode.HardwareMetric => HardwareMetricSettings.GetShortName((EffectiveLighting.HardwareMetric ?? new HardwareMetricSettings()).Metric),
         LightingMode.DeviceScene => EffectiveLighting.DeviceScene?.DisplayName ?? "Device scene",
+        LightingMode.SegmentPaint => "Painted",
         _ => "Screen sync",
     };
 

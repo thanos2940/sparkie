@@ -1110,6 +1110,20 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
                 destination.Fill(hwColor);
                 return;
             }
+
+            if (state.Mode == LightingMode.SegmentPaint)
+            {
+                var baseScaled = ScaleRgb(state.SegmentPaintBaseColor, state.Brightness);
+                var painted = state.SegmentPaintColors;
+                for (var i = 0; i < destination.Length; i++)
+                {
+                    destination[i] = !painted.IsDefaultOrEmpty && i < painted.Length
+                        ? ScaleRgb(painted[i], state.Brightness)
+                        : baseScaled;
+                }
+
+                return;
+            }
         }
 
         destination.Fill(NonTargetIdleColor);
@@ -1227,6 +1241,17 @@ public sealed class SpatialScenePreview : Control, ICustomHitTest
             else if (state.Mode == LightingMode.HardwareMetric)
             {
                 rgbSpan.Fill(ScaleRgb(state.HardwarePreviewColor, state.Brightness));
+            }
+            else if (state.Mode == LightingMode.SegmentPaint)
+            {
+                var baseScaled = ScaleRgb(state.SegmentPaintBaseColor, state.Brightness);
+                var painted = state.SegmentPaintColors;
+                for (var i = 0; i < count; i++)
+                {
+                    rgbSpan[i] = !painted.IsDefaultOrEmpty && i < painted.Length
+                        ? ScaleRgb(painted[i], state.Brightness)
+                        : baseScaled;
+                }
             }
             else
             {

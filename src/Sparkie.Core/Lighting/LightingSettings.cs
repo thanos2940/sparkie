@@ -23,6 +23,132 @@ public enum LightingMode
 
     /// <summary>Runs a native Govee firmware scene or saved DIY mode autonomously on the light via OpenAPI v2.</summary>
     DeviceScene,
+
+    /// <summary>Renders custom user-painted static colours per visual segment with a base fallback colour.</summary>
+    SegmentPaint,
+}
+
+/// <summary>Per-segment static paint configuration for <see cref="LightingMode.SegmentPaint"/>.</summary>
+public sealed class SegmentPaintSettings
+{
+    public const int MaxSegmentIndex = Protocol.GoveeRazer.MaxColors - 1;
+
+    /// <summary>Fallback colour used for any segment without an explicit override.</summary>
+    public Rgb BaseColor { get; set; } = new(255, 168, 92);
+
+    /// <summary>Sparse visual-segment colour overrides keyed by 0-based visual index.</summary>
+    public Dictionary<int, Rgb> SegmentColors { get; set; } = [];
+
+    /// <summary>Returns the painted colour for <paramref name="visualIndex"/> or <see cref="BaseColor"/> when unpainted.</summary>
+    public Rgb ResolveColor(int visualIndex) =>
+        SegmentColors is not null && SegmentColors.TryGetValue(visualIndex, out var color)
+            ? color
+            : BaseColor;
+
+    public void Normalize()
+    {
+        if (SegmentColors is null)
+        {
+            SegmentColors = [];
+            return;
+        }
+
+        if (SegmentColors.Count == 0)
+        {
+            return;
+        }
+
+        List<int>? toRemove = null;
+        foreach (var (index, color) in SegmentColors)
+        {
+            if ((uint)index > (uint)MaxSegmentIndex || color == BaseColor)
+            {
+                toRemove ??= [];
+                toRemove.Add(index);
+            }
+        }
+
+        if (toRemove is not null)
+        {
+            for (var i = 0; i < toRemove.Count; i++)
+            {
+                SegmentColors.Remove(toRemove[i]);
+            }
+        }
+    }
+
+    public SegmentPaintSettings Clone() => new()
+    {
+        BaseColor = BaseColor,
+        SegmentColors = SegmentColors is { Count: > 0 }
+            ? new Dictionary<int, Rgb>(SegmentColors)
+            : [],
+    };
+
+    public bool Matches(SegmentPaintSettings? other)
+    {
+        if (other is null)
+        {
+            return false;
+        }
+
+        if (BaseColor != other.BaseColor)
+        {
+            return false;
+        }
+
+        var leftCount = CountEffectiveOverrides(SegmentColors, BaseColor);
+        var rightCount = CountEffectiveOverrides(other.SegmentColors, other.BaseColor);
+        if (leftCount != rightCount)
+        {
+            return false;
+        }
+
+        if (leftCount == 0)
+        {
+            return true;
+        }
+
+        var rightMap = other.SegmentColors;
+        if (SegmentColors is null || rightMap is null)
+        {
+            return false;
+        }
+
+        foreach (var (index, color) in SegmentColors)
+        {
+            if ((uint)index > (uint)MaxSegmentIndex || color == BaseColor)
+            {
+                continue;
+            }
+
+            if (!rightMap.TryGetValue(index, out var otherColor) || otherColor != color)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static int CountEffectiveOverrides(Dictionary<int, Rgb>? map, Rgb baseColor)
+    {
+        if (map is null || map.Count == 0)
+        {
+            return 0;
+        }
+
+        var count = 0;
+        foreach (var (index, color) in map)
+        {
+            if ((uint)index <= (uint)MaxSegmentIndex && color != baseColor)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
 }
 
 /// <summary>Active native Govee firmware scene or saved DIY mode metadata for <see cref="LightingMode.DeviceScene"/>.</summary>
@@ -314,6 +440,13 @@ public sealed class LightingSettings
     /// <summary>Active native Govee firmware scene or saved DIY mode metadata for <see cref="LightingMode.DeviceScene"/>.</summary>
     public DeviceSceneSelection? DeviceScene { get; set; }
 
+    /// <summary>Per-segment static paint configuration for <see cref="LightingMode.SegmentPaint"/>.</summary>
+    public SegmentPaintSettings? SegmentPaint { get; set; }
+
+    /// <summary>Returns <see cref="SegmentPaint"/>, initializing it from <see cref="SolidColor"/> if missing.</summary>
+    public SegmentPaintSettings GetOrCreateSegmentPaint() =>
+        SegmentPaint ??= new SegmentPaintSettings { BaseColor = SolidColor };
+
     public static List<GradientStop> CreateDefaultGradientStops() =>
     [
         new(0.0, new Rgb(255, 107, 74)),
@@ -360,6 +493,7 @@ public sealed class LightingSettings
             ? HardwareMetric.Clone()
             : new HardwareMetricSettings();
         copy.DeviceScene = DeviceScene?.Clone();
+        copy.SegmentPaint = SegmentPaint?.Clone();
         return copy;
     }
 
@@ -397,6 +531,10 @@ public sealed class LightingSettings
                 (HardwareMetric ?? new HardwareMetricSettings()).Matches(other.HardwareMetric ?? new HardwareMetricSettings()),
             LightingMode.DeviceScene =>
                 DeviceScene is null ? other.DeviceScene is null : DeviceScene.Matches(other.DeviceScene),
+            LightingMode.SegmentPaint =>
+                Math.Abs(Brightness - other.Brightness) <= 1e-6 &&
+                (SegmentPaint ?? new SegmentPaintSettings { BaseColor = SolidColor })
+                    .Matches(other.SegmentPaint ?? new SegmentPaintSettings { BaseColor = other.SolidColor }),
             _ => true,
         };
     }

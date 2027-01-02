@@ -1027,6 +1027,7 @@ public sealed partial class AmbientPageViewModel : IDisposable
         OnPropertyChanged(nameof(IsSceneMode));
         OnPropertyChanged(nameof(IsHardwareMode));
         OnPropertyChanged(nameof(IsDeviceSceneMode));
+        OnPropertyChanged(nameof(IsSegmentPaintMode));
     }
 
     private void NotifyHardwarePropertiesChanged()

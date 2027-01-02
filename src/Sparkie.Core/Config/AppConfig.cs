@@ -602,6 +602,8 @@ public static class ConfigStore
         lighting.HardwareMetric ??= new HardwareMetricSettings();
         lighting.HardwareMetric.Normalize();
         lighting.DeviceScene?.Normalize();
+        lighting.SegmentPaint ??= new SegmentPaintSettings { BaseColor = lighting.SolidColor };
+        lighting.SegmentPaint.Normalize();
         if (lighting.Mode == LightingMode.DeviceScene && lighting.DeviceScene is not { HasSelection: true })
         {
             // There is no scene to play, so the light would get nothing at all.

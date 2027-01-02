@@ -186,7 +186,7 @@
 
       <!-- Mode selector & target light picker -->
       <WrapPanel Orientation="Horizontal">
-        <Grid ColumnDefinitions="*,*,*,*,*" ColumnSpacing="10" MaxWidth="980" Margin="0,0,16,8">
+        <Grid ColumnDefinitions="*,*,*,*,*,*" ColumnSpacing="10" MaxWidth="1140" Margin="0,0,16,8">
           <RadioButton Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                        IsChecked="{Binding IsSolidMode}" AutomationProperties.Name="Solid colour">
             <StackPanel Spacing="2">
@@ -220,6 +220,13 @@
             <StackPanel Spacing="2">
               <TextBlock Text="Device scenes" FontWeight="SemiBold" />
               <TextBlock Classes="caption" Text="Built-in Govee scenes &amp; DIY" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+          </RadioButton>
+          <RadioButton Grid.Column="5" Name="SegmentPaintModeRadio" Classes="segment" GroupName="AmbientMode" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                       IsChecked="{Binding IsSegmentPaintMode}" AutomationProperties.Name="Paint segments">
+            <StackPanel Spacing="2">
+              <TextBlock Text="Paint segments" FontWeight="SemiBold" />
+              <TextBlock Classes="caption" Text="Colour individual segments" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
             </StackPanel>
           </RadioButton>
         </Grid>
@@ -1199,6 +1206,263 @@
                          HorizontalAlignment="Center" />
             </Border>
           </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- PAINT SEGMENTS -->
+      <Border Name="SegmentPaintEditorCard" Classes="card" IsVisible="{Binding IsSegmentPaintMode}">
+        <StackPanel Spacing="16">
+          <!-- Single-segment / whole-light notice -->
+          <Border Name="SegmentPaintSingleSegmentNotice"
+                  IsVisible="{Binding ShowSingleSegmentPaintNotice}"
+                  Background="{StaticResource NoticeFillBrush}"
+                  BorderBrush="{StaticResource NoticeBorderBrush}"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Padding="12,9">
+            <TextBlock Classes="caption"
+                       Foreground="{StaticResource TextBrush}"
+                       Text="{Binding SingleSegmentPaintNoticeText}"
+                       TextWrapping="Wrap" />
+          </Border>
+
+          <!-- Tool strip + Clear all -->
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <Border Background="{StaticResource WindowBrush}"
+                    BorderBrush="{StaticResource CardBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="3"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="2">
+                <RadioButton Name="PaintSelectToolRadio"
+                             Classes="hwToggle"
+                             GroupName="SegmentPaintTool"
+                             IsChecked="{Binding IsSelectAndFillTool}"
+                             AutomationProperties.Name="Select and fill tool"
+                             ToolTip.Tip="Select segments on the canvas or picker, then fill them with the active brush">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <PathIcon Width="13" Height="13" Data="{StaticResource IconSelectClick}" />
+                    <TextBlock Text="Select &amp; fill" VerticalAlignment="Center" />
+                  </StackPanel>
+                </RadioButton>
+                <RadioButton Name="PaintBrushToolRadio"
+                             Classes="hwToggle"
+                             GroupName="SegmentPaintTool"
+                             IsChecked="{Binding IsBrushTool}"
+                             AutomationProperties.Name="Brush tool"
+                             ToolTip.Tip="Click or drag across segments to paint them directly">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <PathIcon Width="13" Height="13" Data="{StaticResource IconBrush}" />
+                    <TextBlock Text="Brush" VerticalAlignment="Center" />
+                  </StackPanel>
+                </RadioButton>
+                <RadioButton Name="PaintEyedropperToolRadio"
+                             Classes="hwToggle"
+                             GroupName="SegmentPaintTool"
+                             IsChecked="{Binding IsEyedropperTool}"
+                             AutomationProperties.Name="Eyedropper tool"
+                             ToolTip.Tip="Click a segment to pick its colour into the active brush">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <PathIcon Width="13" Height="13" Data="{StaticResource IconEyedropper}" />
+                    <TextBlock Text="Eyedropper" VerticalAlignment="Center" />
+                  </StackPanel>
+                </RadioButton>
+                <RadioButton Name="PaintEraserToolRadio"
+                             Classes="hwToggle"
+                             GroupName="SegmentPaintTool"
+                             IsChecked="{Binding IsEraserTool}"
+                             AutomationProperties.Name="Eraser tool"
+                             ToolTip.Tip="Click or drag across segments to reset them back to the base colour">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <PathIcon Width="13" Height="13" Data="{StaticResource IconEraser}" />
+                    <TextBlock Text="Eraser" VerticalAlignment="Center" />
+                  </StackPanel>
+                </RadioButton>
+              </StackPanel>
+            </Border>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <Button Name="PaintFillSelectedButton"
+                      Classes="accent"
+                      IsVisible="{Binding IsSelectAndFillTool}"
+                      IsEnabled="{Binding CanFillSelectedSegments}"
+                      Command="{Binding FillSelectedSegmentsCommand}"
+                      Content="Fill selected"
+                      ToolTip.Tip="Paint all currently selected segments with the active brush colour" />
+              <Button Name="PaintClearAllButton"
+                      Command="{Binding ClearAllPaintedSegmentsCommand}"
+                      ToolTip.Tip="Reset all painted segments back to the base colour">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <PathIcon Width="13" Height="13" Data="{StaticResource IconClearAll}" />
+                  <TextBlock Text="Clear all" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
+          </Grid>
+
+          <!-- Interactive segment canvas -->
+          <Border Background="{StaticResource WindowBrush}"
+                  BorderBrush="{StaticResource CardBorderBrush}"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="16,14">
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Name="PaintCanvasTitleText"
+                           Classes="caption"
+                           Text="{Binding PaintCanvasTitle}"
+                           VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1"
+                           Name="PaintSelectionSummaryText"
+                           Classes="caption"
+                           Foreground="{StaticResource AccentTextBrush}"
+                           Text="{Binding PaintSelectionSummary}"
+                           VerticalAlignment="Center" />
+              </Grid>
+
+              <c:DeviceShapeView Name="PaintDeviceShapeView"
+                                 MinHeight="120"
+                                 Layout="{Binding PaintDeviceLayout}"
+                                 Colors="{Binding PaintPreviewColors}"
+                                 SelectedSegments="{Binding PaintSelectedSegments, Mode=TwoWay}"
+                                 ExcludedSegments="{Binding PaintExcludedSegments}"
+                                 GroupIds="{Binding PaintGroupIds}"
+                                 IsPaintMode="{Binding IsPaintCanvasDirectMode}"
+                                 AllowDragPaint="{Binding AllowPaintCanvasDrag}"
+                                 NodePaintedCommand="{Binding PaintNodeCommand}"
+                                 AutomationProperties.Name="Segment paint canvas" />
+            </StackPanel>
+          </Border>
+
+          <!-- Shared SegmentPickerBar -->
+          <c:SegmentPickerBar Name="PaintSegmentPickerBar" Compact="True" />
+
+          <!-- Bottom two-column brush, base colour, and sliders -->
+          <Border BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="0,1,0,0" Padding="0,16,0,0">
+            <Grid ColumnDefinitions="236,*" ColumnSpacing="24">
+              <!-- Left column: Active brush + Hex + Base colour -->
+              <StackPanel Spacing="12">
+                <StackPanel Spacing="6">
+                  <Border Name="PaintActiveBrushSwatch"
+                          Height="84"
+                          CornerRadius="12"
+                          Background="{Binding PreviewBrush}"
+                          BorderBrush="{StaticResource CardBorderBrush}"
+                          BorderThickness="1" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Classes="caption" Text="Active brush" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1"
+                               Classes="caption"
+                               Classes.error="{Binding IsHexColorInvalid}"
+                               IsVisible="{Binding IsHexColorInvalid}"
+                               Text="Invalid hex"
+                               VerticalAlignment="Center" />
+                  </Grid>
+                  <TextBox Name="PaintHexColorInput"
+                           Text="{Binding HexColor}"
+                           Classes.invalid="{Binding IsHexColorInvalid}"
+                           FontFamily="{StaticResource MonoFont}"
+                           HorizontalContentAlignment="Center"
+                           MaxLength="9"
+                           LostFocus="OnHexColorLostFocus"
+                           KeyDown="OnHexColorKeyDown"
+                           AutomationProperties.Name="Active brush hex colour"
+                           ToolTip.Tip="Hex colour code for the active brush, e.g. #2DD4BF" />
+                </StackPanel>
+
+                <Border Classes="sceneControlTile" Padding="10">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                    <Border Name="PaintBaseColorSwatch"
+                            Width="28" Height="28" CornerRadius="7"
+                            Background="{Binding PaintBaseColorBrush}"
+                            BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1"
+                            VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                      <TextBlock Classes="caption" Text="Base colour" />
+                      <TextBlock Name="PaintBaseColorHexText"
+                                 FontFamily="{StaticResource MonoFont}"
+                                 FontSize="12"
+                                 Text="{Binding PaintBaseColorHex}" />
+                    </StackPanel>
+                    <Button Grid.Column="2"
+                            Name="PaintSetBaseButton"
+                            Content="Set base"
+                            Padding="10,4"
+                            MinHeight="28"
+                            FontSize="12"
+                            Command="{Binding SetBaseColorFromBrushCommand}"
+                            VerticalAlignment="Center"
+                            ToolTip.Tip="Set unpainted segments to the active brush colour" />
+                  </Grid>
+                </Border>
+              </StackPanel>
+
+              <!-- Right column: Brightness, Hue, Saturation, Presets -->
+              <StackPanel Grid.Column="1" Spacing="14" VerticalAlignment="Center">
+                <StackPanel Spacing="2">
+                  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                    <TextBlock Classes="sliderName" Text="Ambient brightness" VerticalAlignment="Center" />
+                    <TextBlock Name="PaintEffectiveBrightnessText"
+                               Grid.Column="1"
+                               Classes="caption"
+                               VerticalAlignment="Center"
+                               IsVisible="{Binding HasEffectiveBrightnessText}"
+                               Text="{Binding EffectiveBrightnessText}"
+                               ToolTip.Tip="{Binding EffectiveBrightnessToolTip}" />
+                    <TextBlock Grid.Column="2" Classes="value" Text="{Binding BrightnessPercent, Converter={x:Static c:Converters.Percent}}" />
+                  </Grid>
+                  <Slider Name="PaintBrightnessSlider"
+                          Minimum="5" Maximum="100" Value="{Binding BrightnessPercent}"
+                          c:SliderReset.DefaultValue="85"
+                          c:SliderReset.Tip="How bright the ambient lighting is"
+                          AutomationProperties.Name="Ambient brightness" />
+                </StackPanel>
+
+                <StackPanel Spacing="2">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="sliderName" Text="Hue" />
+                    <TextBlock Grid.Column="1" Classes="value" Text="{Binding Hue, StringFormat='{}{0:0}°'}" />
+                  </Grid>
+                  <Slider Name="PaintHueSlider"
+                          Classes="gradient"
+                          Minimum="0" Maximum="360"
+                          Value="{Binding Hue}"
+                          Background="{StaticResource HueSpectrumBrush}"
+                          Foreground="{Binding HueBrush}"
+                          AutomationProperties.Name="Hue" />
+                </StackPanel>
+
+                <StackPanel Spacing="2">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="sliderName" Text="Saturation" />
+                    <TextBlock Grid.Column="1" Classes="value" Text="{Binding SaturationPercent, Converter={x:Static c:Converters.Percent}}" />
+                  </Grid>
+                  <Slider Name="PaintSaturationSlider"
+                          Classes="gradient"
+                          Minimum="0" Maximum="100"
+                          Value="{Binding SaturationPercent}"
+                          Background="{Binding SaturationTrackBrush}"
+                          Foreground="{Binding PreviewBrush}"
+                          AutomationProperties.Name="Saturation" />
+                </StackPanel>
+
+                <StackPanel Spacing="8">
+                  <TextBlock Classes="section" Text="Presets" />
+                  <ItemsControl Name="PaintColorSwatchesList"
+                                ItemsSource="{Binding PaintColorSwatches}"
+                                ItemTemplate="{StaticResource LightingSwatchTemplate}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <WrapPanel />
+                      </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                  </ItemsControl>
+                </StackPanel>
+              </StackPanel>
+            </Grid>
+          </Border>
         </StackPanel>
       </Border>
 

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
+using System.Windows.Input;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -29,8 +30,25 @@ public enum ShapePresetKind
 }
 
 /// <summary>The Layout page: natural-shape segment visualization, interactive calibration, and screen-region mapping.</summary>
-public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping, IDisposable
+public sealed partial class LayoutPageViewModel : ObservableObject, IRunGrouping, ISegmentSelectionHost, IDisposable
 {
+    ICommand ISegmentSelectionHost.SelectAllSegmentsCommand => SelectAllSegmentsCommand;
+
+    ICommand ISegmentSelectionHost.ClearSegmentSelectionCommand => ClearSegmentSelectionCommand;
+
+    ICommand ISegmentSelectionHost.InvertSegmentSelectionCommand => InvertSegmentSelectionCommand;
+
+    ICommand ISegmentSelectionHost.SelectUnplacedCommand => SelectUnplacedCommand;
+
+    ICommand ISegmentSelectionHost.SelectExcludedCommand => SelectExcludedCommand;
+
+    ICommand ISegmentSelectionHost.SelectPartCommand => SelectPartCommand;
+
+    ICommand ISegmentSelectionHost.SelectRangeCommand => SelectRangeCommand;
+
+    ICommand ISegmentSelectionHost.PickPreviousCommand => PickPreviousCommand;
+
+    ICommand ISegmentSelectionHost.PickNextCommand => PickNextCommand;
     private readonly MainViewModel _main;
     private bool _disposed;
     private decimal? _perimeterLeft = 10;
