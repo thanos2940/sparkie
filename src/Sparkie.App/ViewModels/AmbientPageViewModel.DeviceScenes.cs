@@ -1047,7 +1047,7 @@ public sealed partial class AmbientPageViewModel
         ApplyDeviceSceneSelection(compatible, selection);
         foreach (var device in compatible.Where(d => d.IsSessionPoweredOff).ToList())
         {
-            await _main.WakeLightAsync(device);
+            await _main.WakeLightAsync(device, reconcileDeviceScenes: false);
         }
 
         // Config first: the release below and every later engine update must agree that these lights aren't streamed to.
