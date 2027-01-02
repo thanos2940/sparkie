@@ -403,6 +403,36 @@ public sealed class SyncEngine : IAsyncDisposable
         return await Task.WhenAll(powerOffTasks).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Tracks an external stop or idle power-off task for <paramref name="device"/> so replacement connections on
+    /// the same physical endpoint wait for it to finish before opening.
+    /// </summary>
+    public void TrackPendingStop(DeviceConfig device, Task pendingStopTask)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(pendingStopTask);
+
+        var endpointKeys = LightOutputFactory.EndpointKeys(device);
+        if (endpointKeys.Length == 0 || pendingStopTask.IsCompleted)
+        {
+            return;
+        }
+
+        // Convert to a non-faulting completion signal so faulted/timed-out idle power-offs never block future starts
+        // or fail an unrelated StopAsync awaiting _pendingStops.
+        var completion = pendingStopTask.ContinueWith(
+            static _ => { },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        var keys = new HashSet<string>(endpointKeys, StringComparer.Ordinal);
+        lock (_gate)
+        {
+            _pendingStops.RemoveAll(s => s.Task.IsCompleted);
+            _pendingStops.Add(new PendingStop(completion, keys));
+        }
+    }
+
     private Task<IReadOnlyList<PowerOffResult>> StopCoreEntryAsync(bool powerOffOutputs, CancellationToken ct)
     {
         Thread thread;

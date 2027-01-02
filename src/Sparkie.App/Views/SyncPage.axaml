@@ -28,7 +28,7 @@
         </ToggleButton>
         <Button Grid.Column="2" Name="SyncAllButton" VerticalAlignment="Center" Margin="0,0,10,0"
                 IsVisible="{Binding ShowSyncAllButton}"
-                Command="{Binding RequestSyncAllCommand}" IsEnabled="{Binding !Main.IsBusy}"
+                Command="{Binding RequestSyncAllCommand}" IsEnabled="{Binding Main.CanStartOrToggleSync}"
                 Content="Sync all"
                 ToolTip.Tip="Switch all lights to live screen sync and clear per-light overrides" />
         <Button Grid.Column="3" Name="StopLightingButton" VerticalAlignment="Center" Margin="0,0,10,0"
@@ -368,7 +368,7 @@
                              HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
                   <Button Classes="accent" Content="Switch to live sync" HorizontalAlignment="Center" Margin="0,2,0,0"
                           Padding="10,4" FontSize="11.5" FontWeight="SemiBold"
-                          Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding !Main.IsBusy}" />
+                          Command="{Binding Main.ToggleSyncCommand}" IsEnabled="{Binding Main.CanStartOrToggleSync}" />
                 </StackPanel>
               </Border>
               <Border Name="CaptureStatePreviewOverlay"

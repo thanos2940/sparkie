@@ -558,6 +558,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public bool IsPoweringOffAny => Devices.Any(d => d.IsPoweringOff);
 
+    public bool CanStartOrToggleSync => !IsBusy && (IsSyncing || !IsPoweringOffAny);
+
     public bool CanPowerOffAllLights => !IsBusy && !IsPoweringOffAny && HasAddressableLights;
 
     public string PowerOffAllToolTip => IsPoweringOffAny
@@ -1640,7 +1642,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
     public async Task StartSyncAsync()
     {
-        if (IsSyncing || IsBusy || _disposed)
+        if (IsSyncing || IsBusy || IsPoweringOffAny || _disposed)
         {
             return;
         }
@@ -1652,7 +1654,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
 
         try
         {
-            if (IsSyncing || _disposed)
+            if (IsSyncing || IsPoweringOffAny || _disposed)
             {
                 return;
             }
@@ -1890,7 +1892,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     /// <summary>Wakes a light that was powered off during the current sync session without changing its persisted Enabled flag.</summary>
     public Task WakeLightAsync(DeviceViewModel? device)
     {
-        if (_disposed || device is null || !device.IsSessionPoweredOff || !Devices.Contains(device))
+        if (_disposed || device is null || device.IsPoweringOff || !device.IsSessionPoweredOff || !Devices.Contains(device))
         {
             return Task.CompletedTask;
         }
@@ -2275,11 +2277,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
             {
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeoutCts.CancelAfter(_powerOffTimeout);
-                await Host.Factory.PowerOffAsync(device, timeoutCts.Token).ConfigureAwait(false);
+                var powerOffTask = Host.Factory.PowerOffAsync(device, timeoutCts.Token);
+                Host.Engine.TrackPendingStop(device, powerOffTask);
+                await powerOffTask.ConfigureAwait(false);
             }
             else
             {
-                await Host.Factory.PowerOffAsync(device, ct).ConfigureAwait(false);
+                var powerOffTask = Host.Factory.PowerOffAsync(device, ct);
+                Host.Engine.TrackPendingStop(device, powerOffTask);
+                await powerOffTask.ConfigureAwait(false);
             }
 
             return new PowerOffResult(device.Id, device.Name, device.Transport, Succeeded: true);
@@ -2426,6 +2432,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
     {
         OnPropertyChanged(nameof(HasAddressableLights));
         OnPropertyChanged(nameof(IsPoweringOffAny));
+        OnPropertyChanged(nameof(CanStartOrToggleSync));
         OnPropertyChanged(nameof(CanPowerOffAllLights));
         OnPropertyChanged(nameof(PowerOffAllToolTip));
         foreach (var device in Devices)
@@ -4574,6 +4581,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         OnPropertyChanged(nameof(IsPreviewDimmed));
         OnPropertyChanged(nameof(HasInformationalCaptureNotice));
         OnPropertyChanged(nameof(SyncButtonText));
+        OnPropertyChanged(nameof(CanStartOrToggleSync));
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(TrayToolTipText));
