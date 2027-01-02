@@ -35,6 +35,7 @@ public sealed class AmbientPageTests
         nameof(DeviceViewModel.HasProblem),
         nameof(DeviceViewModel.IsProblemError),
         nameof(DeviceViewModel.ProblemText),
+        nameof(DeviceViewModel.ProblemToolTip),
         nameof(DeviceViewModel.UpdatesText),
         nameof(DeviceViewModel.DetailsLine),
         nameof(DeviceViewModel.ListMeta),
