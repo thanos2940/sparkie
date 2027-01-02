@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -471,6 +472,327 @@ public sealed class DeviceScenesUiTests
         UiHarness.Pump();
         Assert.Equal(0, ui.Main.Devices[0].Model.SyncDelayMs);
         Assert.Equal("Off", ui.Main.Devices[0].SyncDelayText);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    private static AppConfig CreateMultiWifiConfig(int wifiCount, bool includeBle = false)
+    {
+        var devices = new List<DeviceConfig>(wifiCount + (includeBle ? 1 : 0));
+        for (var i = 0; i < wifiCount; i++)
+        {
+            var n = i + 1;
+            devices.Add(new DeviceConfig
+            {
+                Id = $"wifi-{n}",
+                Name = $"Light {n}",
+                Sku = "H6056",
+                LanDeviceId = $"AA:BB:CC:DD:EE:FF:00:{n:X2}",
+                Address = "LAN",
+                Transport = TransportKind.Lan,
+                Enabled = true,
+                SegmentCount = 10,
+            });
+        }
+
+        if (includeBle)
+        {
+            devices.Add(new DeviceConfig
+            {
+                Id = "bedside-ble",
+                Name = "Bedside Lamp",
+                Sku = "H6008",
+                Address = "A4:C1:38:12:E1:4F",
+                Transport = TransportKind.Ble,
+                Enabled = true,
+                SegmentCount = 1,
+            });
+        }
+
+        return new AppConfig { Devices = devices };
+    }
+
+    private static (HttpStatusCode Status, string Body) RespondCommonMultiWifiCatalog(Uri uri, string? body)
+    {
+        if (uri == GoveeCloudClient.DeviceScenesUri)
+        {
+            return (HttpStatusCode.OK, FakeGoveeCloud.DeviceScenesJson(
+                "H6056",
+                "AA:BB:CC:DD:EE:FF:00:01",
+                ("Sunrise", 3853, 4280),
+                ("Rainbow", 4001, 4300)));
+        }
+
+        if (uri == GoveeCloudClient.DeviceDiyScenesUri)
+        {
+            return (HttpStatusCode.OK, FakeGoveeCloud.DeviceDiyScenesJson(
+                "H6056",
+                "AA:BB:CC:DD:EE:FF:00:01"));
+        }
+
+        if (uri == GoveeCloudClient.DeviceControlUri)
+        {
+            return (HttpStatusCode.OK, FakeGoveeCloud.ControlSuccessJson());
+        }
+
+        return (HttpStatusCode.NotFound, "");
+    }
+
+    [AvaloniaFact]
+    public async Task Launch_MultipleWifiLights_DispatchesControlPostsInBoundedParallel()
+    {
+        await using var ui = UiHarness.Create(CreateMultiWifiConfig(6), secretStore: StoreWithKey());
+        var inFlight = 0;
+        var maxInFlight = 0;
+        var fourConcurrentReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstWave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        ui.Cloud.RespondRequestAsync = async (_, uri, body, ct) =>
+        {
+            if (uri != GoveeCloudClient.DeviceControlUri)
+            {
+                return RespondCommonMultiWifiCatalog(uri, body);
+            }
+
+            var current = Interlocked.Increment(ref inFlight);
+            while (true)
+            {
+                var observed = Volatile.Read(ref maxInFlight);
+                if (current <= observed || Interlocked.CompareExchange(ref maxInFlight, current, observed) == observed)
+                {
+                    break;
+                }
+            }
+
+            if (current == 4)
+            {
+                fourConcurrentReached.TrySetResult();
+            }
+
+            try
+            {
+                await releaseFirstWave.Task.WaitAsync(ct);
+                return (HttpStatusCode.OK, FakeGoveeCloud.ControlSuccessJson());
+            }
+            finally
+            {
+                Interlocked.Decrement(ref inFlight);
+            }
+        };
+
+        var vm = await OpenBrowserAsync(ui);
+        var launchTask = LaunchAsync(vm, "Sunrise");
+
+        await fourConcurrentReached.Task.WaitAsync(Timeout, TestContext.Current.CancellationToken);
+        // Give any excess dispatch a moment to show up if concurrency were unbounded.
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        Assert.Equal(4, Volatile.Read(ref maxInFlight));
+        Assert.True(vm.IsLaunchingDeviceScene);
+
+        releaseFirstWave.TrySetResult();
+        await launchTask;
+        UiHarness.Pump();
+
+        Assert.Equal(4, Volatile.Read(ref maxInFlight));
+        Assert.Equal(6, ControlRequests(ui));
+        Assert.False(vm.IsLaunchingDeviceScene);
+        Assert.False(vm.HasDeviceSceneError);
+        Assert.Equal(LightingMode.DeviceScene, ui.Host.Config.Lighting.Mode);
+        Assert.Equal("Sunrise", ui.Host.Config.Lighting.DeviceScene?.Name);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Launch_Unauthorized_CancelsSiblingsImmediately_RollsBack_AndListsAllLightsInOrder()
+    {
+        await AssertFastFailAbortAsync(HttpStatusCode.Unauthorized, expectUpdateKeyAction: true);
+    }
+
+    [AvaloniaFact]
+    public async Task Launch_RateLimited_CancelsSiblingsImmediately_RollsBack_AndListsAllLightsInOrder()
+    {
+        await AssertFastFailAbortAsync(HttpStatusCode.TooManyRequests, expectUpdateKeyAction: false);
+    }
+
+    private static async Task AssertFastFailAbortAsync(HttpStatusCode abortStatus, bool expectUpdateKeyAction)
+    {
+        await using var ui = UiHarness.Create(CreateMultiWifiConfig(6), secretStore: StoreWithKey());
+        ui.Host.Config.Lighting.Mode = LightingMode.SolidColor;
+
+        var siblingsInFlight = 0;
+        var siblingsReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceledSiblings = 0;
+
+        ui.Cloud.RespondRequestAsync = async (_, uri, body, ct) =>
+        {
+            if (uri != GoveeCloudClient.DeviceControlUri)
+            {
+                return RespondCommonMultiWifiCatalog(uri, body);
+            }
+
+            if (body is not null && body.Contains("AA:BB:CC:DD:EE:FF:00:01", StringComparison.OrdinalIgnoreCase))
+            {
+                // Wait until the other 3 concurrent slots are in flight so we exercise both in-flight and queued cancellation.
+                await siblingsReady.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                return (abortStatus, "");
+            }
+
+            if (Interlocked.Increment(ref siblingsInFlight) == 3)
+            {
+                siblingsReady.TrySetResult();
+            }
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                return (HttpStatusCode.OK, FakeGoveeCloud.ControlSuccessJson());
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                Interlocked.Increment(ref canceledSiblings);
+                throw;
+            }
+        };
+
+        var vm = await OpenBrowserAsync(ui);
+        var sw = Stopwatch.StartNew();
+        await LaunchAsync(vm, "Sunrise");
+        sw.Stop();
+        UiHarness.Pump();
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Expected fast abort, took {sw.Elapsed.TotalMilliseconds:F0} ms");
+        Assert.Equal(3, Volatile.Read(ref canceledSiblings));
+        // Lights 5 and 6 were queued behind the 4-slot semaphore and must never be dispatched after abort.
+        Assert.Equal(4, ControlRequests(ui));
+        Assert.False(vm.IsLaunchingDeviceScene);
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.All(ui.Main.Devices, d => Assert.False(d.HasLightingOverride));
+        Assert.True(vm.HasDeviceSceneError);
+        Assert.Equal(expectUpdateKeyAction, vm.ShowDeviceSceneUpdateKeyAction);
+        Assert.Contains("Light 1, Light 2, Light 3, Light 4, Light 5, Light 6", vm.DeviceSceneError);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Launch_OutOfOrderFailures_KeepDeterministicLaunchOrder_AndRollBackOnZeroStarts()
+    {
+        await using var ui = UiHarness.Create(CreateMultiWifiConfig(4), secretStore: StoreWithKey());
+        ui.Host.Config.Lighting.Mode = LightingMode.SolidColor;
+
+        ui.Cloud.RespondRequestAsync = async (_, uri, body, ct) =>
+        {
+            if (uri != GoveeCloudClient.DeviceControlUri)
+            {
+                return RespondCommonMultiWifiCatalog(uri, body);
+            }
+
+            var delayMs = body switch
+            {
+                not null when body.Contains("00:01", StringComparison.OrdinalIgnoreCase) => 90,
+                not null when body.Contains("00:02", StringComparison.OrdinalIgnoreCase) => 60,
+                not null when body.Contains("00:03", StringComparison.OrdinalIgnoreCase) => 30,
+                _ => 0,
+            };
+
+            if (delayMs > 0)
+            {
+                await Task.Delay(delayMs, ct);
+            }
+
+            return (HttpStatusCode.InternalServerError, "");
+        };
+
+        var vm = await OpenBrowserAsync(ui);
+        await LaunchAsync(vm, "Sunrise");
+        UiHarness.Pump();
+
+        Assert.Equal(4, ControlRequests(ui));
+        Assert.Equal(LightingMode.SolidColor, ui.Host.Config.Lighting.Mode);
+        Assert.All(ui.Main.Devices, d => Assert.False(d.HasLightingOverride));
+        Assert.True(vm.HasDeviceSceneError);
+        Assert.Contains("Light 1, Light 2, Light 3, Light 4", vm.DeviceSceneError);
+        Assert.False(vm.IsLaunchingDeviceScene);
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Launch_WakingPoweredOffLightsWhileSyncing_SendsSingleControlPostPerLight()
+    {
+        var config = CreateMultiWifiConfig(3, includeBle: true);
+        for (var i = 0; i < 3; i++)
+        {
+            config.Devices[i].Room = "Desk";
+        }
+
+        await using var ui = UiHarness.Create(config, secretStore: StoreWithKey());
+        ui.Cloud.RespondRequest = (_, uri, body) => RespondCommonMultiWifiCatalog(uri, body);
+        ui.Host.Config.Lighting.Mode = LightingMode.SolidColor;
+        await ui.Main.StartSyncAsync();
+
+        var ct = TestContext.Current.CancellationToken;
+        for (var i = 0; i < 3; i++)
+        {
+            await ui.Main.PowerOffLightAsync(ui.Main.Devices[i], ct);
+            Assert.True(ui.Main.Devices[i].IsSessionPoweredOff);
+        }
+
+        Assert.True(ui.Main.IsSyncing);
+        Assert.False(ui.Main.Devices[3].IsSessionPoweredOff);
+
+        ui.ShowPage(AppPage.Ambient);
+        var vm = ui.Main.AmbientPage;
+        vm.SelectedTarget = vm.Targets.Single(t => t.IsRoom && t.RoomName == "Desk");
+        await OpenBrowserAsync(ui);
+        Assert.Equal(0, ControlRequests(ui));
+
+        await LaunchAsync(vm, "Sunrise");
+        UiHarness.Pump();
+
+        Assert.Equal(3, ControlRequests(ui));
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.False(ui.Main.Devices[i].IsSessionPoweredOff);
+            Assert.Equal(LightingMode.DeviceScene, ui.Main.Devices[i].EffectiveLightingMode);
+            Assert.False(ui.Host.Engine.HasOutputFor(ui.Main.Devices[i].Id));
+        }
+
+        Assert.True(ui.Host.Engine.HasOutputFor("bedside-ble"));
+
+        // Ensure debounced OnApplyTick -> ReconcileDeviceScenes does not re-send duplicate control POSTs.
+        await Task.Delay(350, ct);
+        UiHarness.Pump();
+        Assert.Equal(3, ControlRequests(ui));
+        Assert.Empty(ui.BindingErrors);
+    }
+
+    [AvaloniaFact]
+    public async Task Launch_FiveDelayedWifiLights_CompletesFasterThanSerialWaterfall()
+    {
+        await using var ui = UiHarness.Create(CreateMultiWifiConfig(5), secretStore: StoreWithKey());
+        const int perRequestDelayMs = 200;
+
+        ui.Cloud.RespondRequestAsync = async (_, uri, body, ct) =>
+        {
+            if (uri != GoveeCloudClient.DeviceControlUri)
+            {
+                return RespondCommonMultiWifiCatalog(uri, body);
+            }
+
+            await Task.Delay(perRequestDelayMs, ct);
+            return (HttpStatusCode.OK, FakeGoveeCloud.ControlSuccessJson());
+        };
+
+        var vm = await OpenBrowserAsync(ui);
+        var sw = Stopwatch.StartNew();
+        await LaunchAsync(vm, "Sunrise");
+        sw.Stop();
+        UiHarness.Pump();
+
+        Assert.Equal(5, ControlRequests(ui));
+        Assert.False(vm.HasDeviceSceneError);
+        // 5 lights serially at 200 ms would take >= 1000 ms; with concurrency cap 4 (2 waves), expect ~400 ms.
+        Assert.True(
+            sw.Elapsed < TimeSpan.FromMilliseconds(perRequestDelayMs * 5 - 150),
+            $"Expected bounded parallel launch (< 850 ms), but took {sw.Elapsed.TotalMilliseconds:F0} ms");
         Assert.Empty(ui.BindingErrors);
     }
 

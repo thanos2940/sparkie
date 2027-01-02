@@ -942,6 +942,19 @@ public sealed partial class AmbientPageViewModel
                 ?? scene
             : scene;
 
+    private const int MaxDeviceSceneLaunchConcurrency = 4;
+
+    private readonly record struct DeviceSceneLaunchOutcome(bool Started, string? FailedTitle, GoveeCloudException? Problem);
+
+    private static bool ShouldAbortDeviceSceneBatch(GoveeCloudErrorKind errorKind) =>
+        errorKind is GoveeCloudErrorKind.Unauthorized or GoveeCloudErrorKind.InvalidKey or GoveeCloudErrorKind.RateLimited;
+
+    private static bool IsStillTargetingDeviceScene(DeviceViewModel device, GoveeDeviceScene scene)
+    {
+        var lighting = device.EffectiveLighting;
+        return lighting.Mode == LightingMode.DeviceScene && lighting.DeviceScene?.ToScene().MatchKey == scene.MatchKey;
+    }
+
     /// <summary>
     /// Takes the lights out of Sparkie's stream, waits until they left streaming mode, then asks Govee to start their
     /// scenes. Returns how many started; problems are shown in <see cref="DeviceSceneError"/>.
@@ -975,31 +988,101 @@ public sealed partial class AmbientPageViewModel
                     [.. launches.Select(l => l.Device.Id)]);
             }
 
-            foreach (var (device, scene) in launches)
+            var outcomes = new DeviceSceneLaunchOutcome[launches.Count];
+            using var gate = new SemaphoreSlim(MaxDeviceSceneLaunchConcurrency, MaxDeviceSceneLaunchConcurrency);
+            using var abortCts = new CancellationTokenSource();
+
+            async Task LaunchOneAsync(int index)
             {
+                var (device, scene) = launches[index];
+
                 // Another mode may have been picked meanwhile.
-                var lighting = device.EffectiveLighting;
-                if (lighting.Mode != LightingMode.DeviceScene || lighting.DeviceScene?.ToScene().MatchKey != scene.MatchKey)
+                if (!IsStillTargetingDeviceScene(device, scene))
                 {
-                    continue;
+                    return;
                 }
 
-                if (problem?.ErrorKind is GoveeCloudErrorKind.Unauthorized or GoveeCloudErrorKind.InvalidKey or GoveeCloudErrorKind.RateLimited)
+                if (abortCts.IsCancellationRequested)
                 {
-                    failed.Add(device.Title);
-                    continue;
+                    outcomes[index] = new DeviceSceneLaunchOutcome(false, device.Title, null);
+                    return;
                 }
 
                 try
                 {
-                    await _main.Host.Cloud.SetDeviceSceneAsync(apiKey, device.Model.Sku, device.Model.LanDeviceId, scene);
-                    started++;
+                    await gate.WaitAsync(abortCts.Token);
+                }
+                catch (OperationCanceledException) when (abortCts.IsCancellationRequested)
+                {
+                    if (IsStillTargetingDeviceScene(device, scene))
+                    {
+                        outcomes[index] = new DeviceSceneLaunchOutcome(false, device.Title, null);
+                    }
+
+                    return;
+                }
+
+                try
+                {
+                    if (!IsStillTargetingDeviceScene(device, scene))
+                    {
+                        return;
+                    }
+
+                    if (abortCts.IsCancellationRequested)
+                    {
+                        outcomes[index] = new DeviceSceneLaunchOutcome(false, device.Title, null);
+                        return;
+                    }
+
+                    await _main.Host.Cloud.SetDeviceSceneAsync(apiKey, device.Model.Sku, device.Model.LanDeviceId, scene, abortCts.Token);
+                    outcomes[index] = new DeviceSceneLaunchOutcome(true, null, null);
                 }
                 catch (GoveeCloudException ex)
                 {
-                    problem ??= ex;
-                    failed.Add(device.Title);
+                    outcomes[index] = new DeviceSceneLaunchOutcome(false, device.Title, ex);
                     _main.Host.Log.Warn("Govee", $"Couldn't start {scene.Name} on {device.Title}: {ex.Message}");
+                    if (ShouldAbortDeviceSceneBatch(ex.ErrorKind))
+                    {
+                        abortCts.Cancel();
+                    }
+                }
+                catch (OperationCanceledException) when (abortCts.IsCancellationRequested)
+                {
+                    if (IsStillTargetingDeviceScene(device, scene))
+                    {
+                        outcomes[index] = new DeviceSceneLaunchOutcome(false, device.Title, null);
+                    }
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }
+
+            var tasks = new Task[launches.Count];
+            for (var i = 0; i < launches.Count; i++)
+            {
+                tasks[i] = LaunchOneAsync(i);
+            }
+
+            await Task.WhenAll(tasks);
+
+            foreach (var outcome in outcomes)
+            {
+                if (outcome.Started)
+                {
+                    started++;
+                }
+                else if (outcome.FailedTitle is not null)
+                {
+                    failed.Add(outcome.FailedTitle);
+                }
+
+                if (outcome.Problem is not null &&
+                    (problem is null || (!ShouldAbortDeviceSceneBatch(problem.ErrorKind) && ShouldAbortDeviceSceneBatch(outcome.Problem.ErrorKind))))
+                {
+                    problem = outcome.Problem;
                 }
             }
 
@@ -1045,10 +1128,7 @@ public sealed partial class AmbientPageViewModel
         var previousOverrides = _main.Devices.ToDictionary(d => d, d => d.Model.LightingOverride?.Clone());
         var selection = DeviceSceneSelection.FromScene(item.Model);
         ApplyDeviceSceneSelection(compatible, selection);
-        foreach (var device in compatible.Where(d => d.IsSessionPoweredOff).ToList())
-        {
-            await _main.WakeLightAsync(device);
-        }
+        _main.WakeLightsWithoutReconcile(compatible);
 
         // Config first: the release below and every later engine update must agree that these lights aren't streamed to.
         var launches = compatible
