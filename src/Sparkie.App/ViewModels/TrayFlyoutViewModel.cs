@@ -19,6 +19,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private bool _disposed;
     private bool _isActive = true;
     private bool _dirtyWhileInactive;
+    private string? _notifiedHardwareSummary;
 
     public TrayFlyoutViewModel(MainViewModel main, Action openWindow, Action quit)
     {
@@ -32,8 +33,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         RefreshSelections();
 
         Main.PropertyChanged += OnMainPropertyChanged;
+        Main.DeviceScenePickerOpened += OnDeviceScenePickerOpened;
         Main.SettingsPage.PropertyChanged += OnSettingsPropertyChanged;
         Main.AmbientPage.PropertyChanged += OnAmbientPropertyChanged;
+        Main.AmbientPage.HardwareTelemetryApplied += OnHardwareTelemetryApplied;
+        UpdateHardwareDemand();
     }
 
     internal int RefreshSelectionsCount { get; private set; }
@@ -53,6 +57,23 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             NotifyCaptureAlertState();
             OnPropertyChanged(nameof(IsOverrideUndoVisible));
             OnPropertyChanged(nameof(OverrideUndoText));
+        }
+
+        UpdateHardwareDemand();
+    }
+
+    /// <summary>Sensors are read for the tray only while it is open and shows a reading.</summary>
+    private void UpdateHardwareDemand() =>
+        Main.AmbientPage.SetTrayShowsHardware(!_disposed && _isActive && IsHardwareMode);
+
+    private void OnHardwareTelemetryApplied()
+    {
+        // The Ambient page may be showing another light's sensor, so its own notifications aren't enough here.
+        var summary = _isActive ? HardwareSummaryText : null;
+        if (summary is not null && summary != _notifiedHardwareSummary)
+        {
+            _notifiedHardwareSummary = summary;
+            OnPropertyChanged(nameof(HardwareSummaryText));
         }
     }
 
@@ -78,12 +99,31 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     public bool IsMixedMode => Main.EffectiveLightingSummary.IsMixed;
 
+    public bool HasMixedEffectiveLighting
+    {
+        get
+        {
+            if (IsMixedMode)
+            {
+                return true;
+            }
+
+            return LightingProjection.Summarize(Main.Devices, Main.Host.Config.Lighting, filterActive: true).IsMixed;
+        }
+    }
+
     public string MixedModeSummaryText
     {
         get
         {
             var summary = Main.EffectiveLightingSummary;
-            var parts = new List<string>(4);
+            if (!summary.IsMixed)
+            {
+                var state = LightingProjection.Summarize(Main.Devices, Main.Host.Config.Lighting, filterActive: true);
+                return state.IsMixed ? state.MixedLabel : string.Empty;
+            }
+
+            var parts = new List<string>(6);
             if (summary.ScreenSyncCount > 0)
             {
                 parts.Add($"{summary.ScreenSyncCount} on Live sync");
@@ -107,6 +147,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             if (summary.HardwareMetricCount > 0)
             {
                 parts.Add($"{summary.HardwareMetricCount} on Hardware");
+            }
+
+            if (summary.DeviceSceneCount > 0)
+            {
+                parts.Add($"{summary.DeviceSceneCount} on Device scenes");
             }
 
             return string.Join(" · ", parts);
@@ -158,6 +203,55 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             {
                 SetLightingMode(LightingMode.Scene);
             }
+        }
+    }
+
+    public bool IsHardwareMode
+    {
+        get => Main.EffectiveLightingSummary.IsUniformHardwareMetric;
+        set
+        {
+            if (value)
+            {
+                SetLightingMode(LightingMode.HardwareMetric);
+            }
+        }
+    }
+
+    /// <summary>Every light plays its own firmware scene. Scenes are picked on the Ambient page, so this has no mode tile.</summary>
+    public bool IsDeviceSceneMode => Main.EffectiveLightingSummary.IsUniformDeviceScene;
+
+    public string DeviceSceneSummaryText
+    {
+        get
+        {
+            var state = LightingProjection.Summarize(Main.Devices, Main.Host.Config.Lighting, filterActive: true);
+            return state.IsMixed
+                ? "Different scenes, playing on the lights"
+                : $"{state.Representative.DeviceScene?.DisplayName ?? "Device scene"} · playing on the lights";
+        }
+    }
+
+    /// <summary>Sparkie doesn't send colours to lights that play their own scene, so it can't dim them.</summary>
+    public bool ShowBrightness => !IsDeviceSceneMode;
+
+    public Avalonia.Media.IBrush HardwareSummaryBrush => Main.AmbientPage.HardwareLiveSwatchBrush;
+
+    public string HardwareSummaryText
+    {
+        get
+        {
+            var hw = Main.Host.Config.Lighting.HardwareMetric ?? new HardwareMetricSettings();
+            var name = HardwareMetricSettings.GetDisplayName(hw.Metric);
+            var live = Main.Host.Telemetry.Current.GetValue(hw.Metric);
+            if (live is double v && double.IsFinite(v))
+            {
+                return $"{name} · {HardwareMetricSettings.FormatValue(hw.Metric, v)}";
+            }
+
+            return Main.Host.Telemetry.IsMetricSupported(hw.Metric)
+                ? $"{name} · Waiting…"
+                : $"{name} · Unavailable";
         }
     }
 
@@ -287,7 +381,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     }
 
     private IEnumerable<DeviceViewModel> GetActiveAmbientDevices() =>
-        Main.Devices.Where(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address) && d.IsAmbientEffective);
+        Main.Devices.Where(d => d.Enabled && !d.IsSessionPoweredOff && !string.IsNullOrWhiteSpace(d.Address) && d.IsAmbientEffective);
 
     public string BrightnessToolTip => UsesScreenSyncBrightness
         ? "How bright the synced colours are"
@@ -335,7 +429,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void UndoClearedOverrides() => Main.UndoClearedOverrides();
+    private Task UndoClearedOverridesAsync() => Main.UndoClearedOverridesAsync();
 
     [RelayCommand]
     private void DismissOverrideUndo() => Main.ClearOverrideUndoSnapshot();
@@ -359,6 +453,14 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         {
             Main.AmbientPage.IsGradientMode = true;
         }
+        else if (mode == LightingMode.HardwareMetric)
+        {
+            Main.AmbientPage.IsHardwareMode = true;
+        }
+        else if (mode == LightingMode.DeviceScene)
+        {
+            Main.AmbientPage.IsDeviceSceneMode = true;
+        }
         else
         {
             Main.AmbientPage.IsSceneMode = true;
@@ -369,11 +471,17 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _openWindow();
     }
 
+    private void OnDeviceScenePickerOpened()
+    {
+        CloseRequested?.Invoke();
+        _openWindow();
+    }
+
     /// <summary>Hides the flyout and opens Settings at the Screen capture section.</summary>
     [RelayCommand]
     private void ChooseCaptureTarget()
     {
-        Main.ChooseCaptureTargetCommand.Execute(null);
+        Main.OpenCaptureTargetSettings();
         CloseRequested?.Invoke();
         _openWindow();
     }
@@ -396,7 +504,18 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private void SetLightingMode(LightingMode mode)
     {
         var previousMode = Main.Host.Config.Lighting.Mode;
-        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != mode ? previousMode : null);
+        var modeLabel = mode switch
+        {
+            LightingMode.ScreenSync => "Live sync",
+            LightingMode.SolidColor => "Solid",
+            LightingMode.Gradient => "Gradient",
+            LightingMode.Scene => "Scenes",
+            LightingMode.HardwareMetric => "Hardware",
+            _ => "Live sync",
+        };
+        var snapshot = Main.CaptureOverridesSnapshot(
+            previousSharedMode: previousMode != mode ? previousMode : null,
+            actionSummary: $"All lights switched to {modeLabel}.");
         _ = Main.SetLightingModeAsync(mode, startIfStopped: false, clearOverrides: true);
         if (snapshot is not null && !Main.HasAnyLightingOverrides)
         {
@@ -407,7 +526,9 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private void SelectGlobalSwatch(LightingSwatch swatch)
     {
         var previousMode = Main.Host.Config.Lighting.Mode;
-        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != LightingMode.SolidColor ? previousMode : null);
+        var snapshot = Main.CaptureOverridesSnapshot(
+            previousSharedMode: previousMode != LightingMode.SolidColor ? previousMode : null,
+            actionSummary: $"All lights switched to {swatch.Name}.");
         var cleared = Main.ClearAllLightingOverrides(notify: false);
         var lighting = Main.Host.Config.Lighting;
         var modeChanged = cleared || lighting.Mode != LightingMode.SolidColor;
@@ -424,7 +545,9 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private void SelectGlobalGradient(LightingGradientPreset preset)
     {
         var previousMode = Main.Host.Config.Lighting.Mode;
-        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != LightingMode.Gradient ? previousMode : null);
+        var snapshot = Main.CaptureOverridesSnapshot(
+            previousSharedMode: previousMode != LightingMode.Gradient ? previousMode : null,
+            actionSummary: $"All lights switched to {preset.Name}.");
         var cleared = Main.ClearAllLightingOverrides(notify: false);
         var lighting = Main.Host.Config.Lighting;
         var modeChanged = cleared || lighting.Mode != LightingMode.Gradient;
@@ -440,12 +563,15 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     private void SelectGlobalScene(string sceneId)
     {
         var previousMode = Main.Host.Config.Lighting.Mode;
-        var snapshot = Main.CaptureOverridesSnapshot(previousSharedMode: previousMode != LightingMode.Scene ? previousMode : null);
+        var resolved = LightingScenes.Find(sceneId);
+        var snapshot = Main.CaptureOverridesSnapshot(
+            previousSharedMode: previousMode != LightingMode.Scene ? previousMode : null,
+            actionSummary: $"All lights switched to {resolved.Name}.");
         var cleared = Main.ClearAllLightingOverrides(notify: false);
         var lighting = Main.Host.Config.Lighting;
         var modeChanged = cleared || lighting.Mode != LightingMode.Scene;
         lighting.Mode = LightingMode.Scene;
-        lighting.SceneId = LightingScenes.Find(sceneId).Id;
+        lighting.SceneId = resolved.Id;
         ApplyGlobalAmbientEdit(modeChanged);
         if (cleared && snapshot is not null)
         {
@@ -462,7 +588,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         }
         else
         {
-            Main.Host.Engine.UpdateConfig(Main.Host.Config.Clone());
+            Main.Host.Engine.UpdateConfig(Main.BuildEngineConfigSnapshot());
             Main.RefreshLightingStatus();
             if (modeChanged)
             {
@@ -565,21 +691,41 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 or nameof(AmbientPageViewModel.IsGradientMode)
                 or nameof(AmbientPageViewModel.GradientStops)
                 or nameof(AmbientPageViewModel.IsSceneMode)
+                or nameof(AmbientPageViewModel.IsHardwareMode)
                 or nameof(AmbientPageViewModel.HexColor)
                 or nameof(AmbientPageViewModel.KelvinText))
         {
             RefreshSelections();
+            OnPropertyChanged(nameof(HasMixedEffectiveLighting));
+            OnPropertyChanged(nameof(MixedModeSummaryText));
+        }
+
+        if (string.IsNullOrEmpty(propertyName)
+            || propertyName is nameof(AmbientPageViewModel.HardwareLiveSwatchBrush)
+                or nameof(AmbientPageViewModel.HardwareLiveValueText)
+                or nameof(AmbientPageViewModel.HardwareLiveStatusText)
+                or nameof(AmbientPageViewModel.ActiveHardwareMetric))
+        {
+            OnPropertyChanged(nameof(HardwareSummaryBrush));
+            OnPropertyChanged(nameof(HardwareSummaryText));
         }
     }
 
     private void NotifyModeState()
     {
         OnPropertyChanged(nameof(IsMixedMode));
+        OnPropertyChanged(nameof(HasMixedEffectiveLighting));
         OnPropertyChanged(nameof(MixedModeSummaryText));
         OnPropertyChanged(nameof(IsScreenSyncMode));
         OnPropertyChanged(nameof(IsSolidColorMode));
         OnPropertyChanged(nameof(IsGradientMode));
         OnPropertyChanged(nameof(IsSceneMode));
+        OnPropertyChanged(nameof(IsHardwareMode));
+        OnPropertyChanged(nameof(IsDeviceSceneMode));
+        OnPropertyChanged(nameof(DeviceSceneSummaryText));
+        OnPropertyChanged(nameof(ShowBrightness));
+        OnPropertyChanged(nameof(HardwareSummaryBrush));
+        OnPropertyChanged(nameof(HardwareSummaryText));
         OnPropertyChanged(nameof(PowerButtonText));
         OnPropertyChanged(nameof(PowerButtonToolTip));
         OnPropertyChanged(nameof(ShowDualBrightnessSliders));
@@ -589,6 +735,7 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(BrightnessToolTip));
         NotifyCaptureAlertState();
         RefreshSelections();
+        UpdateHardwareDemand();
     }
 
     internal void RefreshSelections()
@@ -596,131 +743,69 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         RefreshSelectionsCount++;
 
         var summary = Main.EffectiveLightingSummary;
-        var devices = Main.Devices;
+        var aggregate = LightingProjection.Summarize(Main.Devices, Main.Host.Config.Lighting, filterActive: true);
 
-        var solidColor = Main.Host.Config.Lighting.SolidColor;
-        var solidKelvin = Main.Host.Config.Lighting.SolidKelvin;
-        if (summary.IsUniformSolidColor)
+        // Diverging per-light solid colours: clear all swatch highlights so we never misreport selection.
+        if (summary.IsUniformSolidColor && aggregate.IsMixed && !aggregate.AllSameSolidColor)
         {
-            var foundActive = false;
-            var allMatch = true;
-            Rgb firstSolid = default;
-            int? firstKelvin = null;
-
-            for (var i = 0; i < devices.Count; i++)
+            for (var i = 0; i < QuickSwatches.Count; i++)
             {
-                var d = devices[i];
-                if (!d.Enabled || string.IsNullOrWhiteSpace(d.Address))
-                {
-                    continue;
-                }
-
-                var effective = d.EffectiveLighting;
-                if (!foundActive)
-                {
-                    foundActive = true;
-                    firstSolid = effective.SolidColor;
-                    firstKelvin = effective.SolidKelvin;
-                }
-                else if (effective.SolidColor != firstSolid || effective.SolidKelvin != firstKelvin)
-                {
-                    allMatch = false;
-                    break;
-                }
-            }
-
-            if (foundActive && allMatch)
-            {
-                solidColor = firstSolid;
-                solidKelvin = firstKelvin;
+                QuickSwatches[i].IsSelected = false;
             }
         }
-
-        for (var i = 0; i < QuickSwatches.Count; i++)
+        else
         {
-            var swatch = QuickSwatches[i];
-            swatch.IsSelected = solidKelvin is int kelvin
-                ? swatch.Kelvin == kelvin
-                : swatch.Rgb == solidColor;
+            var solidSource = summary.IsUniformSolidColor && aggregate.AllSameSolidColor
+                ? aggregate.Representative
+                : Main.Host.Config.Lighting;
+            var solidColor = solidSource.SolidColor;
+            var solidKelvin = solidSource.SolidKelvin;
+            for (var i = 0; i < QuickSwatches.Count; i++)
+            {
+                var swatch = QuickSwatches[i];
+                swatch.IsSelected = solidKelvin is int kelvin
+                    ? swatch.Kelvin == kelvin
+                    : swatch.Rgb == solidColor;
+            }
         }
 
         if (summary.IsUniformScene)
         {
-            var sceneId = LightingScenes.Find(Main.Host.Config.Lighting.SceneId).Id;
-            var foundActive = false;
-            var allMatch = true;
-            string? firstScene = null;
-
-            for (var i = 0; i < devices.Count; i++)
+            if (aggregate.IsMixed && !aggregate.AllSameScene)
             {
-                var d = devices[i];
-                if (!d.Enabled || string.IsNullOrWhiteSpace(d.Address))
+                for (var i = 0; i < QuickScenes.Count; i++)
                 {
-                    continue;
-                }
-
-                var deviceScene = LightingScenes.Find(d.EffectiveLighting.SceneId).Id;
-                if (!foundActive)
-                {
-                    foundActive = true;
-                    firstScene = deviceScene;
-                }
-                else if (!string.Equals(deviceScene, firstScene, StringComparison.OrdinalIgnoreCase))
-                {
-                    allMatch = false;
-                    break;
+                    QuickScenes[i].IsSelected = false;
                 }
             }
-
-            if (foundActive && allMatch && firstScene is not null)
+            else
             {
-                sceneId = firstScene;
-            }
-
-            for (var i = 0; i < QuickScenes.Count; i++)
-            {
-                var scene = QuickScenes[i];
-                scene.IsSelected = string.Equals(scene.Id, sceneId, StringComparison.OrdinalIgnoreCase);
+                var sceneId = LightingScenes.Find(aggregate.Representative.SceneId).Id;
+                for (var i = 0; i < QuickScenes.Count; i++)
+                {
+                    var scene = QuickScenes[i];
+                    scene.IsSelected = string.Equals(scene.Id, sceneId, StringComparison.OrdinalIgnoreCase);
+                }
             }
         }
 
         if (summary.IsUniformGradient)
         {
-            var gradientStops = EffectiveGradientStops(Main.Host.Config.Lighting);
-            var foundActive = false;
-            var allMatch = true;
-            IReadOnlyList<GradientStop>? firstStops = null;
-
-            for (var i = 0; i < devices.Count; i++)
+            if (aggregate.IsMixed && !aggregate.AllSameGradientStops)
             {
-                var d = devices[i];
-                if (!d.Enabled || string.IsNullOrWhiteSpace(d.Address))
+                for (var i = 0; i < QuickGradients.Count; i++)
                 {
-                    continue;
-                }
-
-                var deviceStops = EffectiveGradientStops(d.EffectiveLighting);
-                if (!foundActive)
-                {
-                    foundActive = true;
-                    firstStops = deviceStops;
-                }
-                else if (!GradientStopsEqual(deviceStops, firstStops!))
-                {
-                    allMatch = false;
-                    break;
+                    QuickGradients[i].IsSelected = false;
                 }
             }
-
-            if (foundActive && allMatch && firstStops is not null)
+            else
             {
-                gradientStops = firstStops;
-            }
-
-            for (var i = 0; i < QuickGradients.Count; i++)
-            {
-                var preset = QuickGradients[i];
-                preset.IsSelected = GradientStopsEqual(gradientStops, preset.Model.Stops);
+                var gradientStops = EffectiveGradientStops(aggregate.Representative);
+                for (var i = 0; i < QuickGradients.Count; i++)
+                {
+                    var preset = QuickGradients[i];
+                    preset.IsSelected = GradientStopsEqual(gradientStops, preset.Model.Stops);
+                }
             }
         }
     }
@@ -730,9 +815,9 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             ? stops
             : FallbackGradientStops;
 
-    private static bool GradientStopsEqual(IReadOnlyList<GradientStop> a, IReadOnlyList<GradientStop> b)
+    private static bool GradientStopsEqual(IReadOnlyList<GradientStop> a, GradientStop[] b)
     {
-        if (a.Count != b.Count)
+        if (a.Count != b.Length)
         {
             return false;
         }
@@ -757,8 +842,11 @@ public sealed partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
         _disposed = true;
         Main.PropertyChanged -= OnMainPropertyChanged;
+        Main.DeviceScenePickerOpened -= OnDeviceScenePickerOpened;
         Main.SettingsPage.PropertyChanged -= OnSettingsPropertyChanged;
         Main.AmbientPage.PropertyChanged -= OnAmbientPropertyChanged;
+        Main.AmbientPage.HardwareTelemetryApplied -= OnHardwareTelemetryApplied;
+        UpdateHardwareDemand();
     }
 
     private static List<LightingSwatchItemViewModel> BuildQuickSwatches(Action<LightingSwatch> select)

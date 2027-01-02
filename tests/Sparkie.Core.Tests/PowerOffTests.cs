@@ -417,6 +417,60 @@ public sealed class PowerOffTests : IDisposable
         Assert.False(activeOutput.ConnectHistory.LastFailed);
     }
 
+    [Theory]
+    [InlineData(BleEncryptionMode.Off, false)]
+    [InlineData(BleEncryptionMode.Auto, true)]
+    [InlineData(BleEncryptionMode.On, true)]
+    public async Task BleLightOutput_PowerOffDeviceAsync_requests_one_shot_link_with_expected_notification_flag(
+        BleEncryptionMode encryptionMode,
+        bool expectedNeedsNotifications)
+    {
+        var factory = new OneShotRecordingFactory(encrypted: encryptionMode == BleEncryptionMode.On);
+        var device = new DeviceConfig
+        {
+            Name = "Strip",
+            Address = "A4:C1:38:11:22:33",
+            Transport = TransportKind.Ble,
+            BleEncryption = encryptionMode,
+        };
+
+        await BleLightOutput.PowerOffDeviceAsync(
+            device,
+            factory,
+            NullLog.Instance,
+            new SemaphoreSlim(1, 1),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, factory.StreamingCreateCalls);
+        Assert.Equal(1, factory.OneShotCreateCalls);
+        Assert.Equal(expectedNeedsNotifications, factory.LastNeedsNotifications);
+        Assert.Contains(factory.Link.Frames, f => f.SequenceEqual(GoveeBle.Power(false)));
+    }
+
+    private sealed class OneShotRecordingFactory(bool encrypted) : IBleLinkFactory
+    {
+        public FakeBleLink Link { get; } = new() { Encrypted = encrypted };
+
+        public int StreamingCreateCalls { get; private set; }
+
+        public int OneShotCreateCalls { get; private set; }
+
+        public bool? LastNeedsNotifications { get; private set; }
+
+        public IBleLink Create(string address, bool highThroughput)
+        {
+            StreamingCreateCalls++;
+            return Link.Create(address, highThroughput);
+        }
+
+        public IBleLink CreateOneShot(string address, bool needsNotifications)
+        {
+            OneShotCreateCalls++;
+            LastNeedsNotifications = needsNotifications;
+            return Link.Create(address, highThroughput: false);
+        }
+    }
+
     private static async Task AdvanceUntilCompletedAsync(SimulatedClock clock, Task target, TimeSpan step, int maxSteps)
     {
         for (var i = 0; i < maxSteps && !target.IsCompleted; i++)

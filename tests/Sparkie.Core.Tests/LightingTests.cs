@@ -3166,9 +3166,15 @@ public class LightingTests
             new ColorSettings { SpatialBlend = spatialBlend },
             new LightingSettings { Mode = LightingMode.ScreenSync },
             null);
-        // Bottom run [8..17] with gap [11..14] must split into [8..10] (count 3) and [15..17] (count 3).
-        Assert.Contains(new SyncEngine.DeviceSlot.BlendRun(bottomRun.Start, leftAdjacent - bottomRun.Start + 1), slotConfig.BlendRuns);
-        Assert.Contains(new SyncEngine.DeviceSlot.BlendRun(rightAdjacent, bottomRun.Start + bottomRun.Count - rightAdjacent), slotConfig.BlendRuns);
+        // Four-sided perimeter [0..17] with centered stand gap [11..14] coalesces trailing [15..17] and leading [0..10]
+        // into one wrapped open chain of 14 lit segments so all lit corners blend while gap-adjacent endpoints stay clamped.
+        var wrappedRun = Assert.Single(slotConfig.BlendRuns);
+        Assert.False(wrappedRun.ClosedLoop);
+        Assert.NotNull(wrappedRun.WrappedIndices);
+        Assert.Equal(totalSegments - gapSegments.Count, wrappedRun.WrappedIndices.Length);
+        Assert.Equal(rightAdjacent, wrappedRun.WrappedIndices[0]);
+        Assert.Equal(leftAdjacent, wrappedRun.WrappedIndices[^1]);
+        Assert.All(gapSet, g => Assert.DoesNotContain(g, wrappedRun.WrappedIndices));
 
         engine.Start(new AppConfig
         {
