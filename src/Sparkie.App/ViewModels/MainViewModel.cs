@@ -1911,6 +1911,46 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable, IAsyn
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Wakes session-powered-off lights in one batch without updating the engine or reconciling device scenes,
+    /// for callers that immediately apply engine config and launch scenes themselves.
+    /// </summary>
+    internal void WakeLightsWithoutReconcile(IReadOnlyList<DeviceViewModel> devices)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var wokeAny = false;
+        foreach (var device in devices)
+        {
+            if (device is null || !device.IsSessionPoweredOff || !Devices.Contains(device))
+            {
+                continue;
+            }
+
+            _sessionPoweredOffDeviceIds.Remove(device.Id);
+            device.IsSessionPoweredOff = false;
+            device.ClearPowerOffError();
+            if (IsSyncing)
+            {
+                device.ClearRuntime("Starting...");
+            }
+
+            wokeAny = true;
+        }
+
+        if (!wokeAny)
+        {
+            return;
+        }
+
+        RefreshLightingStatus();
+        UpdateSyncSummary();
+        RebuildLayers();
+    }
+
     private bool HasEnabledAddressedLight() =>
         Devices.Any(d => d.Enabled && !string.IsNullOrWhiteSpace(d.Address));
 

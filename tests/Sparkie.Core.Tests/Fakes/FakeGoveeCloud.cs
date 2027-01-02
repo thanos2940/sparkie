@@ -31,6 +31,8 @@ public sealed class FakeGoveeCloud : HttpMessageHandler
 
     public Func<HttpMethod, Uri, string?, (HttpStatusCode Status, string Body)>? RespondRequest { get; set; }
 
+    public Func<HttpMethod, Uri, string?, CancellationToken, Task<(HttpStatusCode Status, string Body)>>? RespondRequestAsync { get; set; }
+
     public List<(Uri Uri, string? Key)> Requests { get; } = [];
 
     public List<(HttpMethod Method, Uri Uri, string? Key, string? Body)> DetailedRequests { get; } = [];
@@ -47,11 +49,13 @@ public sealed class FakeGoveeCloud : HttpMessageHandler
             DetailedRequests.Add((request.Method, request.RequestUri!, key, requestBody));
         }
 
-        var (status, body) = RespondRequest is not null
-            ? RespondRequest(request.Method, request.RequestUri!, requestBody)
-            : RespondAsync is not null
-                ? await RespondAsync(request.RequestUri!, cancellationToken).ConfigureAwait(false)
-                : Respond(request.RequestUri!);
+        var (status, body) = RespondRequestAsync is not null
+            ? await RespondRequestAsync(request.Method, request.RequestUri!, requestBody, cancellationToken).ConfigureAwait(false)
+            : RespondRequest is not null
+                ? RespondRequest(request.Method, request.RequestUri!, requestBody)
+                : RespondAsync is not null
+                    ? await RespondAsync(request.RequestUri!, cancellationToken).ConfigureAwait(false)
+                    : Respond(request.RequestUri!);
         return new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
     }
 }
