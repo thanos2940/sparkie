@@ -23,6 +23,8 @@
     <Compile Include="..\Sparkie.Core.Tests\Fakes\FakeGoveeLanDevice.cs" Link="Fakes\FakeGoveeLanDevice.cs" />
     <Compile Include="..\Sparkie.Core.Tests\Fakes\FakeGoveeCloud.cs" Link="Fakes\FakeGoveeCloud.cs" />
     <Compile Include="..\Sparkie.Core.Tests\Fakes\FakeReadback.cs" Link="Fakes\FakeReadback.cs" />
+    <Compile Include="..\Sparkie.Core.Tests\Fakes\FakeSystemLifecycleEvents.cs" Link="Fakes\FakeSystemLifecycleEvents.cs" />
+    <Compile Include="..\Sparkie.Core.Tests\Fakes\SimulatedClock.cs" Link="Fakes\SimulatedClock.cs" />
   </ItemGroup>
 
 </Project>

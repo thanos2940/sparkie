@@ -16,6 +16,40 @@ public static class OneEuroFilter
     /// <summary>Default speed coefficient controlling how aggressively cutoff rises with velocity.</summary>
     public const float DefaultBeta = 0.65f;
 
+    /// <summary>Default perceptual OKLab speed coefficient (Hz per OKLab unit/s).</summary>
+    public const float DefaultOkLabBeta = 1.8f;
+
+    /// <summary>
+    /// Advances a single vector-coupled OKLab filter state by one frame using Euclidean OKLab speed
+    /// so lightness and chromaticity stay phase-aligned across all hue directions.
+    /// </summary>
+    public static Vector3 StepOkLab(
+        ref Vector3 labState,
+        ref Vector3 derivativeState,
+        Vector3 targetLab,
+        float dtSeconds,
+        float minCutoffHz,
+        float beta = DefaultOkLabBeta,
+        float derivativeCutoffHz = DefaultDerivativeCutoffHz)
+    {
+        if (dtSeconds <= 0f || !float.IsFinite(minCutoffHz) || minCutoffHz <= 0f)
+        {
+            labState = targetLab;
+            derivativeState = Vector3.Zero;
+            return labState;
+        }
+
+        var dx = (targetLab - labState) / dtSeconds;
+        var alphaD = Alpha(derivativeCutoffHz, dtSeconds);
+        derivativeState += (dx - derivativeState) * alphaD;
+
+        var speed = derivativeState.Length();
+        var cutoff = minCutoffHz + (beta * speed);
+        var alpha = Alpha(cutoff, dtSeconds);
+        labState += (targetLab - labState) * alpha;
+        return labState;
+    }
+
     /// <summary>
     /// Maps a smoothing time constant (seconds) to the baseline minimum cutoff frequency (Hz).
     /// </summary>

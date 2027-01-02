@@ -2,12 +2,19 @@ using Sparkie.Core.Lighting;
 
 namespace Sparkie.Core.Telemetry;
 
-/// <summary>Health state of a single hardware telemetry metric.</summary>
+/// <summary>How well a hardware sensor is doing.</summary>
 public enum HardwareMetricHealth
 {
+    /// <summary>The latest reading has a value.</summary>
     Live,
+
+    /// <summary>Supported, but no value has arrived yet (or only just stopped arriving).</summary>
     WarmingUp,
+
+    /// <summary>Supported, but without a value for longer than <see cref="HardwareTelemetrySnapshot.StallThreshold"/>.</summary>
     Stalled,
+
+    /// <summary>This PC can't supply the sensor.</summary>
     Unavailable,
 }
 
@@ -21,7 +28,7 @@ public sealed record HardwareTelemetrySnapshot(
     DateTimeOffset TimestampUtc,
     string? GpuTemperatureSource = null)
 {
-    /// <summary>Duration a supported sensor may return missing readings before entering the stalled fallback state.</summary>
+    /// <summary>How long a sensor may go without a value before it counts as stalled and lights stop holding its last colour.</summary>
     public static readonly TimeSpan StallThreshold = TimeSpan.FromSeconds(5);
 
     public static HardwareTelemetrySnapshot Unavailable { get; } = new(
@@ -63,14 +70,48 @@ public interface IHardwareTelemetryProvider : IDisposable
     /// <summary>Returns true when this platform/hardware can supply readings for <paramref name="metric"/>.</summary>
     bool IsMetricSupported(HardwareMetricKind metric);
 
-    /// <summary>Returns the current health state for <paramref name="metric"/>.</summary>
-    HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric);
-
     /// <summary>Optional brief user-facing reason explaining why <paramref name="metric"/> is unavailable.</summary>
     string? GetUnavailableReason(HardwareMetricKind metric);
 
-    /// <summary>Disposes and re-initializes native sensor handles, then triggers an immediate poll.</summary>
-    void Reprobe();
+    /// <summary>
+    /// Acquires an active demand lease for hardware telemetry polling.
+    /// Providers may defer native sensor initialization and pause background polling while no leases are held.
+    /// Disposing the returned handle is idempotent.
+    /// </summary>
+    IDisposable AcquireLease() => NoOpTelemetryLease.Instance;
+
+    /// <summary>
+    /// False until the sensors have been looked for, which happens with the first lease. Until then
+    /// <see cref="IsMetricSupported"/> is a guess that assumes every metric works.
+    /// </summary>
+    bool IsProbed => true;
+
+    /// <summary>Current health of <paramref name="metric"/>. Must be non-blocking and thread-safe.</summary>
+    HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric) =>
+        !IsMetricSupported(metric) ? HardwareMetricHealth.Unavailable
+        : Current.HasValidValue(metric) ? HardwareMetricHealth.Live
+        : HardwareMetricHealth.WarmingUp;
+
+    /// <summary>
+    /// Closes the sensors, looks for them again and publishes a fresh snapshot, e.g. after a graphics driver restart.
+    /// Can take a second or more, so don't call it on the UI thread.
+    /// </summary>
+    void Reprobe()
+    {
+    }
+}
+
+internal sealed class NoOpTelemetryLease : IDisposable
+{
+    public static NoOpTelemetryLease Instance { get; } = new();
+
+    private NoOpTelemetryLease()
+    {
+    }
+
+    public void Dispose()
+    {
+    }
 }
 
 /// <summary>No-op telemetry provider used on non-Windows platforms and headless fallback builds.</summary>
@@ -95,6 +136,8 @@ public sealed class NullHardwareTelemetryProvider : IHardwareTelemetryProvider
     public HardwareMetricHealth GetMetricHealth(HardwareMetricKind metric) => HardwareMetricHealth.Unavailable;
 
     public string? GetUnavailableReason(HardwareMetricKind metric) => "Hardware telemetry is only available on Windows.";
+
+    public IDisposable AcquireLease() => NoOpTelemetryLease.Instance;
 
     public void Reprobe()
     {
